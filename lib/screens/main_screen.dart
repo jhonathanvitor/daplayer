@@ -764,11 +764,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ),
                   ),
                   Text(
-                    'Coletâneas MP3',
+                    'by Jhonathan Vitor',
                     style: TextStyle(
                       color: palette.primaryLight,
-                      fontSize: 10,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
                     ),
                   ),
                 ],
@@ -912,9 +913,19 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
-          ] else
-            const SizedBox(height: 12),
+          ],
+          Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 12),
+            child: Text(
+              'DaPlayer v$_appVersion • by Jhonathan Vitor',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.38),
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
         ],
       ),
     );

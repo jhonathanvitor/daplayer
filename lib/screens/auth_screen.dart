@@ -309,6 +309,17 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'by Jhonathan Vitor',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.35),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
                     ],
                   ),
                 ),
