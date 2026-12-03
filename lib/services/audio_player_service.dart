@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/track.dart';
@@ -11,11 +12,17 @@ import 'linux_gst_player.dart';
 import 'mobile_audio_handler.dart';
 
 class AudioPlayerService extends ChangeNotifier {
+  static const AndroidAudioAttributes _musicAudioAttributes = AndroidAudioAttributes(
+    contentType: AndroidAudioContentType.music,
+    flags: AndroidAudioFlags.none,
+    usage: AndroidAudioUsage.media,
+  );
+
   final AudioPlayer? _justAudioPlayer = !Platform.isLinux
       ? AudioPlayer(
-          handleInterruptions: false,
-          androidApplyAudioAttributes: false,
-          handleAudioSessionActivation: false,
+          handleInterruptions: true,
+          androidApplyAudioAttributes: true,
+          handleAudioSessionActivation: true,
           audioLoadConfiguration: const AudioLoadConfiguration(
             androidLoadControl: AndroidLoadControl(
               minBufferDuration: Duration(seconds: 25),
@@ -30,6 +37,8 @@ class AudioPlayerService extends ChangeNotifier {
   final YouTubeService _ytService;
   final TrayService _trayService;
   DaPlayerAudioHandler? _mobileHandler;
+  bool _audioSessionConfigured = false;
+  StreamSubscription<AudioDevicesChangedEvent>? _devicesChangedSub;
 
   Track? _currentTrack;
   List<Track> _queue = [];
@@ -71,11 +80,81 @@ class AudioPlayerService extends ChangeNotifier {
   })  : _ytService = ytService,
         _trayService = trayService {
     _initListeners();
+    if (Platform.isAndroid || Platform.isIOS) {
+      unawaited(_ensureAudioSessionConfigured());
+    }
     _trayService.initTray(
       onPlayPause: togglePlayPause,
       onNext: next,
       onPrevious: previous,
     );
+  }
+
+  /// Configura AudioSession (USAGE_MEDIA + CONTENT_TYPE_MUSIC + AUDIOFOCUS_GAIN)
+  /// Essencial para roteamento Bluetooth A2DP em multimídias de carro e fones Bluetooth.
+  Future<AudioSession?> _ensureAudioSessionConfigured() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    try {
+      final session = await AudioSession.instance;
+      if (!_audioSessionConfigured) {
+        await session.configure(
+          const AudioSessionConfiguration(
+            avAudioSessionCategory: AVAudioSessionCategory.playback,
+            avAudioSessionCategoryOptions: AVAudioSessionCategoryOptions.allowBluetooth,
+            avAudioSessionMode: AVAudioSessionMode.defaultMode,
+            avAudioSessionRouteSharingPolicy: AVAudioSessionRouteSharingPolicy.defaultPolicy,
+            avAudioSessionSetActiveOptions: AVAudioSessionSetActiveOptions.none,
+            androidAudioAttributes: _musicAudioAttributes,
+            androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
+            androidWillPauseWhenDucked: false,
+          ),
+        );
+
+        if (Platform.isAndroid && _justAudioPlayer != null) {
+          await _justAudioPlayer.setAndroidAudioAttributes(_musicAudioAttributes);
+        }
+
+        // Quando um dispositivo Bluetooth/carro conecta, reafirma o foco de mídia para o roteamento A2DP
+        _devicesChangedSub?.cancel();
+        _devicesChangedSub = session.devicesChangedEventStream.listen((event) async {
+          final hasNewBluetoothOrAudioOutput = event.devicesAdded.any(
+            (d) =>
+                d.isOutput &&
+                (d.type == AudioDeviceType.bluetoothA2dp ||
+                    d.type == AudioDeviceType.bluetoothLe ||
+                    d.type == AudioDeviceType.bluetoothSco ||
+                    d.type == AudioDeviceType.wiredHeadphones ||
+                    d.type == AudioDeviceType.wiredHeadset ||
+                    d.type == AudioDeviceType.usbAudio),
+          );
+          if (hasNewBluetoothOrAudioOutput && _isPlaying && _justAudioPlayer != null) {
+            try {
+              await session.setActive(true);
+              await _justAudioPlayer.setVolume(_volume);
+            } catch (e) {
+              debugPrint('Aviso ao reativar áudio para Bluetooth: $e');
+            }
+          }
+        });
+
+        _audioSessionConfigured = true;
+      }
+      return session;
+    } catch (e) {
+      debugPrint('Erro ao configurar AudioSession: $e');
+      return null;
+    }
+  }
+
+  Future<void> _ensureAudioSessionActive() async {
+    final session = await _ensureAudioSessionConfigured();
+    if (session != null) {
+      try {
+        await session.setActive(true);
+      } catch (e) {
+        debugPrint('Erro ao ativar AudioSession (AudioFocus): $e');
+      }
+    }
   }
 
   void _initListeners() {
@@ -189,8 +268,10 @@ class AudioPlayerService extends ChangeNotifier {
           _isBuffering = false;
           _bufferedPosition = _duration;
         } else if (_justAudioPlayer != null) {
+          await _ensureAudioSessionActive();
+          await _justAudioPlayer.setVolume(_volume);
           await _justAudioPlayer.setFilePath(localFilePath);
-          _justAudioPlayer.play();
+          unawaited(_justAudioPlayer.play());
           _isPlaying = true;
           _isBuffering = false;
           _bufferedPosition = _duration;
@@ -206,8 +287,10 @@ class AudioPlayerService extends ChangeNotifier {
             _isBuffering = false;
             _bufferedPosition = _duration;
           } else if (_justAudioPlayer != null) {
+            await _ensureAudioSessionActive();
+            await _justAudioPlayer.setVolume(_volume);
             await _justAudioPlayer.setUrl(audioUrl);
-            _justAudioPlayer.play();
+            unawaited(_justAudioPlayer.play());
             _isPlaying = true;
           }
         } else {
@@ -333,7 +416,9 @@ class AudioPlayerService extends ChangeNotifier {
     if (Platform.isLinux && _gstPlayer != null) {
       await _gstPlayer.play();
     } else if (_justAudioPlayer != null) {
-      _justAudioPlayer.play();
+      await _ensureAudioSessionActive();
+      await _justAudioPlayer.setVolume(_volume);
+      unawaited(_justAudioPlayer.play());
     }
     _isPlaying = true;
     _updateTray();
@@ -401,7 +486,7 @@ class AudioPlayerService extends ChangeNotifier {
       _mobileHandler!.updatePlaybackState(
         isPlaying: _isPlaying,
         position: _position,
-        bufferedPosition: _position,
+        bufferedPosition: _bufferedPosition,
         hasNext: hasNext,
         hasPrevious: hasPrevious,
         isLoading: _isLoading,
@@ -431,6 +516,7 @@ class AudioPlayerService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _devicesChangedSub?.cancel();
     _gstPlayer?.dispose();
     _justAudioPlayer?.dispose();
     super.dispose();

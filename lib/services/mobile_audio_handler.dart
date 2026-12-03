@@ -45,6 +45,11 @@ class DaPlayerAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandl
           MediaControl.skipToNext,
         ],
         systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.skipToNext,
+          MediaAction.skipToPrevious,
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
@@ -55,6 +60,7 @@ class DaPlayerAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandl
         androidCompactActionIndices: const [0, 1, 2],
         processingState: AudioProcessingState.idle,
         playing: false,
+        speed: 0.0,
       ),
     );
   }
@@ -106,6 +112,11 @@ class DaPlayerAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandl
       playbackState.value.copyWith(
         controls: controls,
         systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.skipToNext,
+          MediaAction.skipToPrevious,
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
@@ -118,6 +129,7 @@ class DaPlayerAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandl
             ? AudioProcessingState.loading
             : AudioProcessingState.ready,
         playing: isPlaying,
+        speed: isPlaying ? 1.0 : 0.0,
         updatePosition: position,
         bufferedPosition: bufferedPosition,
       ),
@@ -314,6 +326,23 @@ class DaPlayerAudioHandler extends BaseAudioHandler with SeekHandler, QueueHandl
 
   @override
   Future<void> play() async {
+    final currentQueue = getCurrentQueue?.call() ?? [];
+    if (currentQueue.isEmpty) {
+      // Se o Bluetooth do carro enviou Play automático e ainda não há faixa na fila,
+      // inicia as músicas baixadas offline ou a primeira coletânea disponível.
+      final offlineTracks = downloadService?.downloadedTracks ?? [];
+      if (offlineTracks.isNotEmpty && onPlayQueue != null) {
+        await onPlayQueue!(offlineTracks, startIndex: 0);
+        return;
+      }
+      final playlists = playlistService?.playlists ?? [];
+      for (final pl in playlists) {
+        if (pl.tracks.isNotEmpty && onPlayPlaylist != null) {
+          await onPlayPlaylist!(pl, startIndex: 0);
+          return;
+        }
+      }
+    }
     if (onPlay != null) await onPlay!();
   }
 

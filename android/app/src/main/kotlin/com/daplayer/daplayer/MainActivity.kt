@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -39,6 +40,8 @@ class MainActivity: AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Garante que os controles de volume e roteamento usem o canal de mídia/Bluetooth (STREAM_MUSIC)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         extractSharedTextFromIntent(intent)?.let {
             initialSharedText = it
         }

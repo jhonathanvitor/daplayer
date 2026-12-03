@@ -1,5 +1,5 @@
-﻿name: daplayer
-description: "DaPlayer - Player de ColetÃ¢neas e MÃºsicas do YouTube com Suporte a Bandeja"
+name: daplayer
+description: "DaPlayer - Player de Coletâneas e Músicas do YouTube com Suporte a Bandeja"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -10,8 +10,9 @@ dependencies:
   flutter:
     sdk: flutter
 
-  # Player de Ãudio
+  # Player de Áudio
   just_audio: ^0.9.40
+  audio_session: ^0.1.25
   audio_video_progress_bar: ^2.0.3
 
   # YouTube Audio Stream Extractor
