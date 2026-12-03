@@ -126,47 +126,92 @@ StartupWMClass=daplayer
 Keywords=Music;Player;Audio;YouTube;
 EOF
 
-# Garante fpm instalado
-if ! command -v fpm &> /dev/null; then
-    echo "Aviso: 'fpm' não encontrado no PATH. Tentando /usr/local/bin/fpm..."
-    if [ -x "/usr/local/bin/fpm" ]; then
-        FPM_BIN="/usr/local/bin/fpm"
-    else
-        echo "Erro: Utilitário 'fpm' não encontrado para empacotar .deb e .rpm."
-        exit 1
-    fi
-else
-    FPM_BIN="fpm"
-fi
-
-# Gerar .deb
+# Gerar .deb nativamente com dpkg-deb (não depende de fpm/ruby)
 DEB_FILE="$OUTPUT_DIR/daplayer_${VERSION}_amd64.deb"
 rm -f "$DEB_FILE"
-$FPM_BIN -s dir -t deb \
-    -n "$APP_NAME" \
-    -v "$VERSION" \
-    -a "amd64" \
-    -d "libsqlite3-0" \
-    -d "libgstreamer1.0-0" \
-    -d "libgstreamer-plugins-base1.0-0" \
-    --description "DaPlayer - Player de Coletâneas e Músicas do YouTube" \
-    -C "$STAGING_DIR" \
-    -p "$DEB_FILE" .
+DEB_STAGE="$PROJECT_DIR/build/deb_stage"
+rm -rf "$DEB_STAGE"
+cp -a "$STAGING_DIR" "$DEB_STAGE"
+mkdir -p "$DEB_STAGE/DEBIAN"
+INSTALLED_SIZE=$(du -sk "$DEB_STAGE" | awk '{print $1}')
+cat << EOF > "$DEB_STAGE/DEBIAN/control"
+Package: $APP_NAME
+Version: $VERSION
+Section: sound
+Priority: optional
+Architecture: amd64
+Installed-Size: $INSTALLED_SIZE
+Depends: libsqlite3-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libgtk-3-0t64 | libgtk-3-0
+Maintainer: Jhonathan Vitor <jhonathanvitor@gmail.com>
+Description: DaPlayer - Player de Coletâneas e Músicas do YouTube
+ Player de músicas e coletâneas com reprodução offline e sincronização na nuvem.
+EOF
+chmod 0755 "$DEB_STAGE/DEBIAN"
+chmod 0644 "$DEB_STAGE/DEBIAN/control"
+dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_FILE"
+rm -rf "$DEB_STAGE"
 echo "✓ Gerado: $DEB_FILE ($(du -h "$DEB_FILE" | cut -f1))"
 
-# Gerar .rpm
+# Gerar .rpm (usa fpm se operacional; senão usa rpmbuild nativo)
 RPM_FILE="$OUTPUT_DIR/daplayer-${VERSION}-1.x86_64.rpm"
 rm -f "$RPM_FILE"
-$FPM_BIN -s dir -t rpm \
-    -n "$APP_NAME" \
-    -v "$VERSION" \
-    -a "x86_64" \
-    -d "sqlite-libs" \
-    -d "gstreamer1" \
-    --description "DaPlayer - Player de Coletâneas e Músicas do YouTube" \
-    -C "$STAGING_DIR" \
-    -p "$RPM_FILE" .
-echo "✓ Gerado: $RPM_FILE ($(du -h "$RPM_FILE" | cut -f1))"
+FPM_BIN=""
+if command -v fpm &> /dev/null && fpm --version &> /dev/null; then
+    FPM_BIN="fpm"
+elif [ -x "/usr/local/bin/fpm" ] && /usr/local/bin/fpm --version &> /dev/null; then
+    FPM_BIN="/usr/local/bin/fpm"
+fi
+
+if [ -n "$FPM_BIN" ]; then
+    $FPM_BIN -s dir -t rpm \
+        -n "$APP_NAME" \
+        -v "$VERSION" \
+        -a "x86_64" \
+        -d "sqlite-libs" \
+        -d "gstreamer1" \
+        --description "DaPlayer - Player de Coletâneas e Músicas do YouTube" \
+        -C "$STAGING_DIR" \
+        -p "$RPM_FILE" .
+    echo "✓ Gerado: $RPM_FILE ($(du -h "$RPM_FILE" | cut -f1))"
+elif command -v rpmbuild &> /dev/null; then
+    RPM_TOPDIR="$PROJECT_DIR/build/rpmbuild"
+    rm -rf "$RPM_TOPDIR"
+    mkdir -p "$RPM_TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+    cat << EOF > "$RPM_TOPDIR/SPECS/$APP_NAME.spec"
+%define _build_id_links none
+%define __os_install_post %{nil}
+Name:           $APP_NAME
+Version:        $VERSION
+Release:        1
+Summary:        DaPlayer - Player de Coletâneas e Músicas do YouTube
+License:        Proprietary
+BuildArch:      x86_64
+Requires:       sqlite-libs, gstreamer1
+AutoReqProv:    no
+
+%description
+DaPlayer - Player de Coletâneas e Músicas do YouTube com suporte offline.
+
+%install
+mkdir -p %{buildroot}
+cp -a "$STAGING_DIR"/. %{buildroot}/
+
+%files
+/opt/$APP_NAME
+/usr/bin/$APP_NAME
+/usr/share/applications/$APP_NAME.desktop
+/usr/share/pixmaps/$APP_NAME.png
+EOF
+    rpmbuild --define "_topdir $RPM_TOPDIR" -bb "$RPM_TOPDIR/SPECS/$APP_NAME.spec" > /dev/null
+    BUILT_RPM=$(find "$RPM_TOPDIR/RPMS" -name "*.rpm" | head -n1)
+    if [ -n "$BUILT_RPM" ] && [ -f "$BUILT_RPM" ]; then
+        cp "$BUILT_RPM" "$RPM_FILE"
+        echo "✓ Gerado: $RPM_FILE ($(du -h "$RPM_FILE" | cut -f1))"
+    fi
+    rm -rf "$RPM_TOPDIR"
+else
+    echo "Aviso: nem 'fpm' nem 'rpmbuild' disponíveis; pulando pacote .rpm."
+fi
 
 rm -rf "$STAGING_DIR"
 
