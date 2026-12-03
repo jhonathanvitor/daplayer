@@ -57,7 +57,9 @@ flutter pub get
 # 3. Compilar versão release para Linux (se não tiver flag --no-build)
 if [ "$1" != "--no-build" ]; then
     echo ">> Compilando DaPlayer para Linux (Release)..."
-    DART_DEFINE_ARGS=()
+    APP_VERSION="$(grep '^version:' "$PROJECT_DIR/pubspec.yaml" | head -n1 | awk '{print $2}' | cut -d'+' -f1 | tr -d '\r')"
+    APP_VERSION="${APP_VERSION:-1.0.0}"
+    DART_DEFINE_ARGS=("--dart-define=APP_VERSION=$APP_VERSION")
     if [ -f "$PROJECT_DIR/oauth_config.json" ]; then
         DART_DEFINE_ARGS+=("--dart-define-from-file=oauth_config.json")
     fi

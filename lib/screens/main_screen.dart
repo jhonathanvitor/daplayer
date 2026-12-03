@@ -9,6 +9,7 @@ import '../models/playlist.dart';
 import '../services/audio_player_service.dart';
 import '../services/download_service.dart';
 import '../services/playlist_service.dart';
+import '../services/update_service.dart';
 import '../services/youtube_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/theme_provider.dart';
@@ -16,6 +17,7 @@ import '../widgets/bottom_player_bar.dart';
 import '../widgets/add_to_playlist_dialog.dart';
 import '../widgets/auth_dialog.dart';
 import '../widgets/import_by_url_dialog.dart';
+import '../widgets/update_dialog.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -37,6 +39,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool _isSearching = false;
   bool _isLoadingTrending = true;
   String? _lastHandledShareCode;
+  String _appVersion = '1.0.0';
 
   @override
   void initState() {
@@ -45,6 +48,38 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _loadRecentSearches();
     _loadTrending();
     _initDeepLinks();
+    _initAutoUpdateCheck();
+  }
+
+  Future<void> _initAutoUpdateCheck() async {
+    final ver = await UpdateService.instance.getCurrentVersion();
+    if (mounted) {
+      setState(() => _appVersion = ver);
+    }
+    // Aguarda 3 segundos para não atrasar o carregamento inicial e verifica atualizações no GitHub Releases
+    await Future.delayed(const Duration(seconds: 3));
+    if (!mounted) return;
+    await _checkForAppUpdate(silent: true);
+  }
+
+  Future<void> _checkForAppUpdate({bool silent = false}) async {
+    final info = await UpdateService.instance.checkForUpdate(forceNotify: !silent);
+    if (!mounted) return;
+
+    if (info != null) {
+      showDialog(
+        context: context,
+        builder: (ctx) => UpdateDialog(updateInfo: info),
+      );
+    } else if (!silent) {
+      final palette = Provider.of<ThemeProvider>(context, listen: false).current;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('DaPlayer v$_appVersion já está na versão mais recente!'),
+          backgroundColor: palette.primary,
+        ),
+      );
+    }
   }
 
   Future<void> _initDeepLinks() async {
@@ -489,6 +524,65 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 Navigator.of(context).maybePop();
               }
               _showThemePickerDialog(context);
+            },
+          ),
+
+          // Botão de Verificar Atualizações (GitHub Releases)
+          Consumer<UpdateService>(
+            builder: (context, updateService, _) {
+              final hasUpdate = updateService.hasUpdate;
+              final nextVersion = updateService.availableUpdate?.latestVersion;
+              return ListTile(
+                leading: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      Icons.system_update_outlined,
+                      color: hasUpdate ? palette.accent : Colors.white60,
+                    ),
+                    if (hasUpdate)
+                      Positioned(
+                        right: -2,
+                        top: -2,
+                        child: Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: palette.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                title: Text(
+                  hasUpdate ? 'Atualizar App' : 'Atualizações',
+                  style: TextStyle(
+                    color: hasUpdate ? Colors.white : Colors.white70,
+                    fontWeight: hasUpdate ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+                subtitle: Text(
+                  updateService.isChecking
+                      ? 'Verificando...'
+                      : hasUpdate
+                          ? 'Nova versão v$nextVersion!'
+                          : 'Versão v$_appVersion',
+                  style: TextStyle(
+                    color: hasUpdate ? palette.accent : Colors.white54,
+                    fontSize: 11,
+                  ),
+                ),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                onTap: updateService.isChecking
+                    ? null
+                    : () {
+                        if (isDrawer) {
+                          Navigator.of(context).maybePop();
+                        }
+                        _checkForAppUpdate(silent: false);
+                      },
+              );
             },
           ),
 

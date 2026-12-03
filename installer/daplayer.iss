@@ -1,7 +1,9 @@
 ; Instalador do DaPlayer (Inno Setup 6)
 ; Compilar: ISCC.exe installer\daplayer.iss   (depois de: flutter build windows --release)
 #define AppName "DaPlayer"
-#define AppVersion "1.0.0"
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
 #define AppExe "daplayer.exe"
 #define BuildDir "..\build\windows\x64\runner\Release"
 
@@ -64,4 +66,4 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Abrir o {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Abrir o {#AppName}"; Flags: nowait postinstall

@@ -16,9 +16,11 @@ APPIMAGETOOL="$PROJECT_DIR/build/appimagetool"
 
 REPO_OWNER="jhonathanvitor"
 REPO_NAME="daplayer"
-RELEASE_TAG="daplayer"
 APP_NAME="daplayer"
-VERSION="1.0.0"
+# Lê a versão automaticamente do pubspec.yaml (ex: "version: 1.0.1+2" -> "1.0.1")
+VERSION="$(grep '^version:' "$PROJECT_DIR/pubspec.yaml" | head -n1 | awk '{print $2}' | cut -d'+' -f1 | tr -d '\r')"
+VERSION="${VERSION:-1.0.0}"
+RELEASE_TAG="${RELEASE_TAG:-v$VERSION}"
 
 # O token pode vir do primeiro parâmetro ou da variável de ambiente GITHUB_TOKEN
 TOKEN="${1:-$GITHUB_TOKEN}"
@@ -47,7 +49,7 @@ fi
 echo ""
 echo ">> [1/5] Compilando DaPlayer (Linux Release)..."
 cd "$PROJECT_DIR"
-DART_DEFINE_ARGS=()
+DART_DEFINE_ARGS=("--dart-define=APP_VERSION=$VERSION")
 if [ -f "$PROJECT_DIR/oauth_config.json" ]; then
     DART_DEFINE_ARGS+=("--dart-define-from-file=oauth_config.json")
 fi
