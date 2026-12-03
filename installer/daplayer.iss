@@ -2,7 +2,7 @@
 ; Compilar: ISCC.exe installer\daplayer.iss   (depois de: flutter build windows --release)
 #define AppName "DaPlayer"
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.0.3"
 #endif
 #define AppExe "daplayer.exe"
 #define BuildDir "..\build\windows\x64\runner\Release"

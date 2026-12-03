@@ -52,7 +52,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool _isProbingInternet = false;
   String? _pendingSearchQuery;
   String? _lastHandledShareCode;
-  String _appVersion = '1.0.2';
+  String _appVersion = '1.0.3';
   Timer? _reconnectTimer;
 
   @override
