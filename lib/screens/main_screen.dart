@@ -37,8 +37,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final YouTubeService _ytService = YouTubeService();
 
   int _selectedTabIndex = 0;
+  MusicGenre _selectedGenre = YouTubeService.genres.first;
   List<Track> _searchResults = [];
   List<Track> _trendingTracks = [];
+  List<Track> _mostPlayedTracks = [];
+  List<FeaturedArtist> _featuredArtists = [];
+  final Map<String, List<Track>> _genreTracksCache = {};
+  final Map<String, List<Track>> _genreTopCache = {};
   List<String> _recentSearches = [];
   bool _isSearching = false;
   bool _isLoadingTrending = true;
@@ -130,12 +135,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       unawaited(_performSearch(pendingQuery));
     }
 
-    // Aproveita para sincronizar as coletâneas do usuário com a nuvem se estiver logado
+    // Aproveita para sincronizar as coletâneas do usuário com a nuvem e baixar pendências offline
     final auth = Provider.of<AuthProvider>(context, listen: false);
     final playlistService = Provider.of<PlaylistService>(context, listen: false);
     if (auth.currentUser != null) {
       unawaited(playlistService.setActiveUser(auth.currentUser!.id));
     }
+    unawaited(DownloadService.instance.syncOfflinePlaylists(playlistService.playlists));
   }
 
   Future<void> _initAutoUpdateCheck() async {
@@ -447,18 +453,57 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _loadTrending() async {
+  Future<void> _selectGenre(MusicGenre genre) async {
+    if (_selectedGenre.id == genre.id && _trendingTracks.isNotEmpty) return;
+    setState(() {
+      _selectedGenre = genre;
+    });
+    await _loadTrending();
+  }
+
+  Future<void> _loadTrending({bool forceRefresh = false}) async {
+    final genre = _selectedGenre;
+
+    if (!forceRefresh && _genreTracksCache.containsKey(genre.id)) {
+      final cachedTracks = _genreTracksCache[genre.id]!;
+      final cachedTop = _genreTopCache[genre.id] ?? [];
+      if (mounted) {
+        setState(() {
+          _trendingTracks = cachedTracks;
+          _mostPlayedTracks = cachedTop;
+          _featuredArtists = YouTubeService.extractFeaturedArtists(
+            genre: genre,
+            tracks: [...cachedTop, ...cachedTracks],
+          );
+          _isLoadingTrending = false;
+          _isOffline = false;
+        });
+      }
+      return;
+    }
+
     if (mounted) {
       setState(() => _isLoadingTrending = true);
     }
-    final results = await _ytService.getTrendingMusic();
-    if (!mounted) return;
 
-    if (results.isEmpty) {
+    final fetched = await Future.wait([
+      _ytService.getTracksByGenre(genre),
+      _ytService.getMostPlayedTracks(genre),
+    ]);
+    if (!mounted) return;
+    // Se o usuário trocou de gênero enquanto carregava, descarta o resultado antigo
+    if (_selectedGenre.id != genre.id) return;
+
+    final results = fetched[0];
+    final topResults = fetched[1];
+
+    if (results.isEmpty && topResults.isEmpty) {
       final online = await _hasRealInternet();
       if (!mounted) return;
       setState(() {
         _trendingTracks = [];
+        _mostPlayedTracks = [];
+        _featuredArtists = [];
         _isLoadingTrending = false;
         _isOffline = !online;
       });
@@ -467,8 +512,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }
     } else {
       _reconnectTimer?.cancel();
+      final effectiveMain = results.isNotEmpty ? results : topResults;
+      final effectiveTop = topResults.isNotEmpty ? topResults : results;
+      _genreTracksCache[genre.id] = effectiveMain;
+      _genreTopCache[genre.id] = effectiveTop;
       setState(() {
-        _trendingTracks = results;
+        _trendingTracks = effectiveMain;
+        _mostPlayedTracks = effectiveTop;
+        _featuredArtists = YouTubeService.extractFeaturedArtists(
+          genre: genre,
+          tracks: [...effectiveTop, ...effectiveMain],
+        );
         _isLoadingTrending = false;
         _isOffline = false;
       });
@@ -1443,7 +1497,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     );
   }
 
-  // Visualização Início / Descobrir estilo Spotify
+  // Visualização Início / Descobrir estilo Spotify (Gêneros + Atalhos + Artistas + Mais Tocadas + Em Alta)
   Widget _buildTrendingView(
     AudioPlayerService playerService,
     AppThemePalette palette, {
@@ -1453,24 +1507,56 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final offlineTracks = Provider.of<DownloadService>(context).downloadedTracks;
     final quickPlaylists = playlists.take(6).toList();
 
-    if (_isLoadingTrending && _trendingTracks.isEmpty) {
-      return Center(
-        child: CircularProgressIndicator(color: palette.primaryLight),
-      );
-    }
-
     return RefreshIndicator(
       color: palette.primaryLight,
       backgroundColor: palette.cardBg,
       onRefresh: () async {
-        await _loadTrending();
+        await _loadTrending(forceRefresh: true);
       },
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(isMobile ? 16 : 24, isMobile ? 8 : 20, isMobile ? 16 : 24, 24),
+        padding: EdgeInsets.fromLTRB(isMobile ? 16 : 24, isMobile ? 6 : 16, isMobile ? 16 : 24, 24),
         children: [
-          // Atalhos rápidos de Coletâneas em grade 2 colunas (estilo Home do Spotify!)
-          if (quickPlaylists.isNotEmpty) ...[
+          // 1. Bloco de Filtro por Gêneros (estilo pílulas horizontais do Spotify)
+          SizedBox(
+            height: 38,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: YouTubeService.genres.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (ctx, idx) {
+                final genre = YouTubeService.genres[idx];
+                final isSelected = genre.id == _selectedGenre.id;
+                return ChoiceChip(
+                  label: Text(
+                    genre.label,
+                    style: TextStyle(
+                      color: isSelected ? const Color(0xFF121212) : Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
+                  selected: isSelected,
+                  showCheckmark: false,
+                  selectedColor: palette.primaryLight,
+                  backgroundColor: palette.cardBg,
+                  side: BorderSide(
+                    color: isSelected
+                        ? palette.primaryLight
+                        : Colors.white.withValues(alpha: 0.1),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  onSelected: (_) => _selectGenre(genre),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // 2. Atalhos rápidos de Coletâneas em grade 2 colunas (estilo Home do Spotify)
+          if (quickPlaylists.isNotEmpty && _selectedGenre.id == 'all') ...[
             GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
@@ -1547,8 +1633,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             const SizedBox(height: 22),
           ],
 
-          // Banner automático quando está offline / sem sugestões carregadas
-          if (_trendingTracks.isEmpty) ...[
+          if (_isLoadingTrending) ...[
+            const SizedBox(height: 48),
+            Center(
+              child: CircularProgressIndicator(color: palette.primaryLight),
+            ),
+            const SizedBox(height: 48),
+          ] else if (_trendingTracks.isEmpty) ...[
+            // Banner automático quando está offline / sem sugestões carregadas
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -1594,7 +1686,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     ),
-                    onPressed: _isLoadingTrending ? null : _loadTrending,
+                    onPressed: _isLoadingTrending ? null : () => _loadTrending(forceRefresh: true),
                     icon: const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
                     label: const Text(
                       'Tentar agora',
@@ -1624,11 +1716,278 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ...offlineTracks.map((t) => _buildTrackTile(t, playerService, offlineTracks, palette)),
             ],
           ] else ...[
+            // 3. Indicadores de Artistas (Carrossel circular estilo Spotify)
+            if (_featuredArtists.isNotEmpty) ...[
+              Text(
+                _selectedGenre.id == 'all'
+                    ? 'Artistas em destaque'
+                    : 'Artistas de ${_selectedGenre.label}',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isMobile ? 19 : 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 132,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _featuredArtists.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 14),
+                  itemBuilder: (ctx, idx) {
+                    final artist = _featuredArtists[idx];
+                    final initial = artist.name.isNotEmpty
+                        ? artist.name[0].toUpperCase()
+                        : 'A';
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => _performSearch(artist.name),
+                      child: SizedBox(
+                        width: 92,
+                        child: Column(
+                          children: [
+                            Container(
+                              width: 82,
+                              height: 82,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [palette.primary, palette.gradientEnd],
+                                ),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  width: 1.5,
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: artist.imageUrl != null
+                                  ? CachedNetworkImage(
+                                      imageUrl: artist.imageUrl!,
+                                      fit: BoxFit.cover,
+                                      placeholder: (_, __) => Center(
+                                        child: Text(
+                                          initial,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 28,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                      errorWidget: (_, __, ___) => Center(
+                                        child: Text(
+                                          initial,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 28,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : Center(
+                                      child: Text(
+                                        initial,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 28,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              artist.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              artist.genreLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 22),
+            ],
+
+            // 4. Seção "Mais Tocadas" (Carrossel de Cards Numerados estilo Spotify Top Charts)
+            if (_mostPlayedTracks.isNotEmpty) ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _selectedGenre.id == 'all'
+                          ? 'Mais tocadas'
+                          : 'Mais tocadas • ${_selectedGenre.label}',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: isMobile ? 19 : 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => playerService.playQueue(
+                      _mostPlayedTracks,
+                      startIndex: 0,
+                    ),
+                    child: Text(
+                      'Tocar Top',
+                      style: TextStyle(
+                        color: palette.primaryLight,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 196,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _mostPlayedTracks.length > 10 ? 10 : _mostPlayedTracks.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 12),
+                  itemBuilder: (ctx, idx) {
+                    final track = _mostPlayedTracks[idx];
+                    final isCurrent = playerService.currentTrack?.id == track.id;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => playerService.playQueue(
+                        _mostPlayedTracks,
+                        startIndex: idx,
+                      ),
+                      child: SizedBox(
+                        width: 138,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Stack(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: CachedNetworkImage(
+                                    imageUrl: track.thumbnailUrl,
+                                    width: 138,
+                                    height: 138,
+                                    fit: BoxFit.cover,
+                                    placeholder: (_, __) => Container(
+                                      width: 138,
+                                      height: 138,
+                                      color: Colors.white10,
+                                      child: const Icon(Icons.music_note, color: Colors.white30),
+                                    ),
+                                  ),
+                                ),
+                                // Badge de Ranking (#1, #2, ...)
+                                Positioned(
+                                  top: 6,
+                                  left: 6,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.75),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '#${idx + 1}',
+                                      style: TextStyle(
+                                        color: idx < 3 ? palette.accent : Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                // Botão Play circular no canto da capa
+                                Positioned(
+                                  right: 6,
+                                  bottom: 6,
+                                  child: Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: palette.primaryLight,
+                                      shape: BoxShape.circle,
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.45),
+                                          blurRadius: 8,
+                                        ),
+                                      ],
+                                    ),
+                                    child: Icon(
+                                      isCurrent && playerService.isPlaying
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: isCurrent ? palette.primaryLight : Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              track.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white54, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 22),
+            ],
+
+            // 5. Lista Em Alta do Gênero
             Text(
-              'Em alta para você',
+              _selectedGenre.id == 'all'
+                  ? 'Em alta para você'
+                  : 'Em alta em ${_selectedGenre.label}',
               style: TextStyle(
                 color: Colors.white,
-                fontSize: isMobile ? 20 : 24,
+                fontSize: isMobile ? 19 : 22,
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.4,
               ),
@@ -1638,7 +1997,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               'Toque para ouvir e continuar com músicas relacionadas',
               style: TextStyle(color: Colors.white54, fontSize: 12.5),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             ..._trendingTracks.map((t) => _buildTrackTile(t, playerService, _trendingTracks, palette)),
           ],
         ],
@@ -1977,36 +2336,75 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _handleDownloadPlaylist(
     Playlist playlist,
     DownloadService downloadService,
+    PlaylistService playlistService,
     AppThemePalette palette,
   ) async {
+    final isOfflineEnabled = downloadService.isPlaylistOfflineEnabled(playlist.id);
     final isAllDownloaded = downloadService.isPlaylistFullyDownloaded(playlist);
-    if (isAllDownloaded) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Todas as ${playlist.tracks.length} músicas de "${playlist.name}" já estão baixadas offline!',
+
+    if (isOfflineEnabled && isAllDownloaded) {
+      final remove = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: palette.cardBg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Text(
+            'Biblioteca Offline Ativa',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17),
           ),
-          backgroundColor: palette.primary,
+          content: Text(
+            'Todas as ${playlist.tracks.length} músicas de "${playlist.name}" estão baixadas offline e novas músicas adicionadas aqui são baixadas automaticamente.\n\nDeseja desativar o modo offline e remover os downloads desta biblioteca?',
+            style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Manter Offline', style: TextStyle(color: Colors.white60)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Remover Downloads', style: TextStyle(color: Colors.white)),
+            ),
+          ],
         ),
       );
+      if (remove == true) {
+        await downloadService.disableOfflineForPlaylist(playlist, playlistService.playlists);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Downloads offline removidos de "${playlist.name}".'),
+              backgroundColor: palette.primary,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
       return;
     }
+
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          'Baixando coletânea "${playlist.name}" (${playlist.tracks.length} músicas) para ouvir offline...',
+          'Baixando "${playlist.name}" (${playlist.tracks.length} músicas) offline! Novas músicas adicionadas aqui também baixarão automaticamente.',
         ),
         backgroundColor: palette.primary,
+        behavior: SnackBarBehavior.floating,
       ),
     );
-    final count = await downloadService.downloadPlaylist(playlist);
+    final count = await downloadService.enableOfflineForPlaylist(playlist);
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          'Coletânea "${playlist.name}" pronta offline ($count/${playlist.tracks.length} músicas baixadas)!',
+          'Biblioteca "${playlist.name}" pronta offline ($count/${playlist.tracks.length} músicas)!',
         ),
         backgroundColor: palette.primary,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -2020,6 +2418,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }) {
     final downloadService = Provider.of<DownloadService>(context);
     final downloadedCount = downloadService.getPlaylistDownloadedCount(playlist);
+    final isOfflineEnabled = downloadService.isPlaylistOfflineEnabled(playlist.id);
     final isAllDownloaded = downloadService.isPlaylistFullyDownloaded(playlist);
     final isDownloadingPl = downloadService.isDownloadingPlaylist(playlist.id);
 
@@ -2074,13 +2473,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ),
         ),
         subtitle: Text(
-          downloadedCount > 0
-              ? '${playlist.tracks.length} músicas • $downloadedCount offline'
+          isOfflineEnabled
+              ? isAllDownloaded
+                  ? '${playlist.tracks.length} músicas • Offline automático'
+                  : '${playlist.tracks.length} músicas • $downloadedCount offline (auto)'
               : '${playlist.tracks.length} músicas',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            color: downloadedCount > 0 ? palette.accent : Colors.white54,
+            color: isOfflineEnabled ? palette.accent : Colors.white54,
             fontSize: 12,
           ),
         ),
@@ -2100,7 +2501,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                         ),
                       ),
                     )
-                  else if (isAllDownloaded)
+                  else if (isOfflineEnabled)
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: Icon(Icons.offline_pin, color: palette.accent, size: 18),
@@ -2121,7 +2522,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     onSelected: (action) {
                       switch (action) {
                         case 'download':
-                          _handleDownloadPlaylist(playlist, downloadService, palette);
+                          _handleDownloadPlaylist(playlist, downloadService, playlistService, palette);
                           break;
                         case 'share':
                           _showSharePlaylistDialog(playlist, palette);
@@ -2145,7 +2546,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                           child: Row(
                             children: [
                               Icon(
-                                isAllDownloaded
+                                isOfflineEnabled && isAllDownloaded
                                     ? Icons.offline_pin
                                     : Icons.download_for_offline_outlined,
                                 color: palette.accent,
@@ -2153,9 +2554,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                               ),
                               const SizedBox(width: 10),
                               Text(
-                                isAllDownloaded
-                                    ? 'Baixada Offline (100%)'
-                                    : 'Baixar Coletânea Offline',
+                                isOfflineEnabled && isAllDownloaded
+                                    ? 'Offline Ativo (Gerenciar)'
+                                    : 'Baixar Biblioteca Offline',
                                 style: const TextStyle(color: Colors.white, fontSize: 13),
                               ),
                             ],
@@ -2221,20 +2622,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                               ),
                             )
                           : Icon(
-                              isAllDownloaded
+                              isOfflineEnabled && isAllDownloaded
                                   ? Icons.offline_pin
                                   : Icons.download_for_offline_outlined,
-                              color: isAllDownloaded ? palette.accent : Colors.white70,
+                              color: isOfflineEnabled ? palette.accent : Colors.white70,
                               size: 21,
                             ),
                       tooltip: isDownloadingPl
-                          ? 'Baixando coletânea ($downloadedCount/${playlist.tracks.length})...'
-                          : isAllDownloaded
-                              ? 'Coletânea 100% baixada offline'
-                              : 'Baixar todas as músicas da coletânea offline',
+                          ? 'Baixando biblioteca ($downloadedCount/${playlist.tracks.length})...'
+                          : isOfflineEnabled && isAllDownloaded
+                              ? 'Biblioteca offline ativa (novas músicas baixam automaticamente)'
+                              : 'Baixar biblioteca inteira para ouvir offline',
                       onPressed: isDownloadingPl
                           ? null
-                          : () => _handleDownloadPlaylist(playlist, downloadService, palette),
+                          : () => _handleDownloadPlaylist(playlist, downloadService, playlistService, palette),
                     ),
                   IconButton(
                     icon: const Icon(Icons.share_outlined, color: Colors.white70, size: 20),
@@ -2291,6 +2692,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ]
             : playlist.tracks.map((track) {
                 final isTrackDownloaded = downloadService.isDownloaded(track.id);
+                final isTrackDownloading = downloadService.isDownloading(track.id);
                 return ListTile(
                   dense: true,
                   contentPadding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 16),
@@ -2309,25 +2711,42 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                   ),
-                  subtitle: Text(
-                    isTrackDownloaded ? '${track.artist} • Offline' : track.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isTrackDownloaded ? palette.accent : Colors.white54,
-                      fontSize: 11,
-                    ),
+                  subtitle: Row(
+                    children: [
+                      if (isTrackDownloading) ...[
+                        SizedBox(
+                          width: 10,
+                          height: 10,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.5,
+                            color: palette.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ] else if (isTrackDownloaded) ...[
+                        Icon(Icons.offline_pin, color: palette.accent, size: 12),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(
+                        child: Text(
+                          isTrackDownloading
+                              ? 'Baixando offline... • ${track.artist}'
+                              : track.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: (isTrackDownloaded || isTrackDownloading)
+                                ? palette.accent
+                                : Colors.white54,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _buildDownloadTrackButton(
-                        track,
-                        downloadService,
-                        palette,
-                        iconSize: 19,
-                        compact: true,
-                      ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -2510,96 +2929,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildDownloadTrackButton(
-    Track track,
-    DownloadService downloadService,
-    AppThemePalette palette, {
-    double iconSize = 22,
-    bool compact = false,
-  }) {
-    final isDownloading = downloadService.isDownloading(track.id);
-    final isDownloaded = downloadService.isDownloaded(track.id);
-    final progress = downloadService.getProgress(track.id);
-
-    if (isDownloading) {
-      return Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
-        child: Tooltip(
-          message: 'Baixando ${(progress * 100).round()}%...',
-          child: SizedBox(
-            width: iconSize,
-            height: iconSize,
-            child: CircularProgressIndicator(
-              value: progress > 0.05 ? progress : null,
-              strokeWidth: 2.2,
-              color: palette.accent,
-            ),
-          ),
-        ),
-      );
-    }
-
-    if (isDownloaded) {
-      return IconButton(
-        visualDensity: compact ? VisualDensity.compact : null,
-        constraints: compact ? const BoxConstraints(minWidth: 32, minHeight: 32) : null,
-        padding: compact ? const EdgeInsets.all(4) : null,
-        icon: Icon(Icons.offline_pin, color: palette.accent, size: iconSize),
-        tooltip: 'Baixada no dispositivo (toca offline) • Clique para remover download',
-        onPressed: () async {
-          final confirm = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              backgroundColor: palette.cardBg,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Text('Música Baixada Offline', style: TextStyle(color: Colors.white)),
-              content: Text(
-                '"${track.title}" já está salva no seu dispositivo e toca sempre sem gastar internet.\n\nDeseja remover o arquivo baixado?',
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('Manter Offline', style: TextStyle(color: Colors.white60)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('Remover Download', style: TextStyle(color: Colors.white)),
-                ),
-              ],
-            ),
-          );
-          if (confirm == true) {
-            await downloadService.removeDownload(track.id);
-          }
-        },
-      );
-    }
-
-    return IconButton(
-      visualDensity: compact ? VisualDensity.compact : null,
-      constraints: compact ? const BoxConstraints(minWidth: 32, minHeight: 32) : null,
-      padding: compact ? const EdgeInsets.all(4) : null,
-      icon: Icon(Icons.download_for_offline_outlined, color: Colors.white70, size: iconSize),
-      tooltip: 'Baixar música para ouvir offline',
-      onPressed: () async {
-        final messenger = ScaffoldMessenger.of(context);
-        final ok = await downloadService.downloadTrack(track);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              ok
-                  ? '"${track.title}" baixada! Agora sempre tocará offline.'
-                  : 'Não foi possível baixar "${track.title}".',
-            ),
-            backgroundColor: ok ? palette.primary : Colors.redAccent,
-          ),
-        );
-      },
-    );
-  }
-
   void _showRenamePlaylistDialog(
     Playlist playlist,
     PlaylistService playlistService,
@@ -2727,13 +3056,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _buildDownloadTrackButton(
-              track,
-              downloadService,
-              palette,
-              iconSize: 21,
-              compact: true,
-            ),
             IconButton(
               visualDensity: VisualDensity.compact,
               constraints: const BoxConstraints(minWidth: 34, minHeight: 34),

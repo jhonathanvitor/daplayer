@@ -685,4 +685,193 @@ class YouTubeService {
   void dispose() {
     _yt.close();
   }
+
+  static const List<MusicGenre> genres = [
+    MusicGenre(
+      id: 'all',
+      label: 'Todos',
+      query: 'top musicas mais tocadas brasil 2026',
+      topQuery: 'top 50 brasil musicas mais tocadas 2026',
+      suggestedArtists: ['Henrique & Juliano', 'Gusttavo Lima', 'Ana Castela', 'Jorge & Mateus', 'MC Ryan SP', 'Luan Santana'],
+    ),
+    MusicGenre(
+      id: 'sertanejo',
+      label: 'Sertanejo',
+      query: 'sertanejo universitario 2026 lancamentos',
+      topQuery: 'sertanejo mais tocadas brasil 2026',
+      suggestedArtists: ['Henrique & Juliano', 'Gusttavo Lima', 'Jorge & Mateus', 'Ana Castela', 'Zé Neto & Cristiano', 'Matheus & Kauan'],
+    ),
+    MusicGenre(
+      id: 'modao',
+      label: 'Modão',
+      query: 'modao sertanejo raiz antigas',
+      topQuery: 'melhores modao sertanejo mais tocadas',
+      suggestedArtists: ['Chitãozinho & Xororó', 'Bruno & Marrone', 'Zezé Di Camargo & Luciano', 'Milionário & José Rico', 'Eduardo Costa'],
+    ),
+    MusicGenre(
+      id: 'funk',
+      label: 'Funk',
+      query: 'funk brasil 2026 lancamentos',
+      topQuery: 'funk mais tocadas brasil 2026',
+      suggestedArtists: ['MC Ryan SP', 'MC IG', 'MC Hariel', 'MC PH', 'Anitta', 'MC Paiva'],
+    ),
+    MusicGenre(
+      id: 'pagode',
+      label: 'Pagode',
+      query: 'pagode 2026 lancamentos',
+      topQuery: 'pagode mais tocadas brasil 2026',
+      suggestedArtists: ['Menos é Mais', 'Ferrugem', 'Thiaguinho', 'Sorriso Maroto', 'Dilsinho', 'Turma do Pagode'],
+    ),
+    MusicGenre(
+      id: 'forro',
+      label: 'Forró / Piseiro',
+      query: 'forro piseiro 2026 lancamentos',
+      topQuery: 'forro piseiro mais tocadas 2026',
+      suggestedArtists: ['João Gomes', 'Wesley Safadão', 'Nattan', 'Xand Avião', 'Zé Vaqueiro', 'Mari Fernandez'],
+    ),
+    MusicGenre(
+      id: 'trap_rap',
+      label: 'Trap & Rap',
+      query: 'trap rap nacional 2026',
+      topQuery: 'trap nacional mais tocadas 2026',
+      suggestedArtists: ['Matuê', 'Filipe Ret', 'Veigh', 'Orochi', 'L7NNON', 'Hungria Hip Hop'],
+    ),
+    MusicGenre(
+      id: 'pop',
+      label: 'Pop',
+      query: 'pop internacional nacional hits 2026',
+      topQuery: 'top pop musicas mais tocadas 2026',
+      suggestedArtists: ['The Weeknd', 'Bruno Mars', 'Dua Lipa', 'Taylor Swift', 'Billie Eilish', 'Jão'],
+    ),
+    MusicGenre(
+      id: 'rock',
+      label: 'Rock',
+      query: 'rock classicos e nacional melhores musicas',
+      topQuery: 'rock mais tocadas de todos os tempos',
+      suggestedArtists: ['Legião Urbana', 'Charlie Brown Jr.', 'Linkin Park', 'Queen', 'Nirvana', 'Coldplay'],
+    ),
+    MusicGenre(
+      id: 'eletronica',
+      label: 'Eletrônica',
+      query: 'eletronica alok vintage culture hits 2026',
+      topQuery: 'eletronica mais tocadas 2026',
+      suggestedArtists: ['Alok', 'Vintage Culture', 'David Guetta', 'Calvin Harris', 'Martin Garrix', 'Tiësto'],
+    ),
+    MusicGenre(
+      id: 'gospel',
+      label: 'Gospel',
+      query: 'gospel louvor adoracao 2026',
+      topQuery: 'musicas gospel mais tocadas 2026',
+      suggestedArtists: ['Aline Barros', 'Gabriela Rocha', 'Fernandinho', 'Isadora Pompeo', 'Morada', 'Anderson Freire'],
+    ),
+    MusicGenre(
+      id: 'mpb',
+      label: 'MPB',
+      query: 'mpb melhores musicas brasileiras',
+      topQuery: 'mpb classicos mais tocadas',
+      suggestedArtists: ['Djavan', 'Seu Jorge', 'Nando Reis', 'Anavitória', 'Marisa Monte', 'Caetano Veloso'],
+    ),
+  ];
+
+  Future<List<Track>> getTracksByGenre(MusicGenre genre) async {
+    return search(genre.query);
+  }
+
+  Future<List<Track>> getMostPlayedTracks(MusicGenre genre) async {
+    return search(genre.topQuery);
+  }
+
+  /// Extrai indicadores de artistas (com avatar/thumb) combinando os resultados reais e os artistas do gênero
+  static List<FeaturedArtist> extractFeaturedArtists({
+    required MusicGenre genre,
+    required List<Track> tracks,
+  }) {
+    final result = <FeaturedArtist>[];
+    final seenNames = <String>{};
+
+    // 1. Extrai artistas reais das músicas carregadas
+    for (final t in tracks) {
+      final cleaned = _cleanArtistName(t.artist, t.title);
+      if (cleaned.length < 2 || cleaned.length > 36) continue;
+      final lower = cleaned.toLowerCase();
+      if (lower.contains('playlist') ||
+          lower.contains('mix') ||
+          lower.contains('top ') ||
+          lower.contains('hits') ||
+          lower.contains('melhores') ||
+          lower.contains('coletanea') ||
+          lower.contains('coletânea') ||
+          lower.contains('musicas') ||
+          lower.contains('músicas') ||
+          lower.contains('2024') ||
+          lower.contains('2025') ||
+          lower.contains('2026')) {
+        continue;
+      }
+      if (seenNames.add(lower)) {
+        result.add(
+          FeaturedArtist(
+            name: cleaned,
+            imageUrl: t.thumbnailUrl,
+            genreLabel: genre.id == 'all' ? 'Em destaque' : genre.label,
+          ),
+        );
+      }
+      if (result.length >= 10) break;
+    }
+
+    // 2. Complementa com artistas curados do gênero (caso poucos artistas únicos tenham sido extraídos)
+    for (final name in genre.suggestedArtists) {
+      final lower = name.toLowerCase();
+      if (seenNames.add(lower)) {
+        // Procura se alguma track carregada menciona esse artista para reaproveitar a capa
+        String? matchedThumb;
+        for (final t in tracks) {
+          if (t.title.toLowerCase().contains(lower) ||
+              t.artist.toLowerCase().contains(lower)) {
+            matchedThumb = t.thumbnailUrl;
+            break;
+          }
+        }
+        result.add(
+          FeaturedArtist(
+            name: name,
+            imageUrl: matchedThumb,
+            genreLabel: genre.id == 'all' ? 'Artista em alta' : genre.label,
+          ),
+        );
+      }
+      if (result.length >= 12) break;
+    }
+
+    return result;
+  }
+}
+
+class MusicGenre {
+  final String id;
+  final String label;
+  final String query;
+  final String topQuery;
+  final List<String> suggestedArtists;
+
+  const MusicGenre({
+    required this.id,
+    required this.label,
+    required this.query,
+    required this.topQuery,
+    required this.suggestedArtists,
+  });
+}
+
+class FeaturedArtist {
+  final String name;
+  final String? imageUrl;
+  final String genreLabel;
+
+  const FeaturedArtist({
+    required this.name,
+    this.imageUrl,
+    required this.genreLabel,
+  });
 }

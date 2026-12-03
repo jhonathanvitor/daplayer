@@ -15,22 +15,31 @@ class DownloadService extends ChangeNotifier {
   }
 
   static const String _prefsKey = 'daplayer_offline_downloads_v1';
+  static const String _offlinePlaylistsKey = 'daplayer_offline_playlists_v1';
   final YouTubeService _ytService = YouTubeService();
 
   final Map<String, String> _localFiles = {};
   final Map<String, Track> _downloadedTracks = {};
   final Map<String, double> _downloadProgress = {};
   final Set<String> _downloadingPlaylists = {};
+  final Set<String> _offlinePlaylistIds = {};
 
   bool _initialized = false;
 
   List<Track> get downloadedTracks => _downloadedTracks.values.toList(growable: false);
+  bool isPlaylistOfflineEnabled(String playlistId) => _offlinePlaylistIds.contains(playlistId);
 
   Future<void> init() async {
     if (_initialized) return;
     _initialized = true;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final savedOfflinePl = prefs.getStringList(_offlinePlaylistsKey);
+      if (savedOfflinePl != null) {
+        _offlinePlaylistIds
+          ..clear()
+          ..addAll(savedOfflinePl);
+      }
       final raw = prefs.getString(_prefsKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = json.decode(raw) as Map<String, dynamic>;
@@ -153,10 +162,63 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  /// Ativa o modo offline para uma biblioteca inteira (baixa todas as faixas atuais e as futuras adicionadas)
+  Future<int> enableOfflineForPlaylist(Playlist playlist) async {
+    if (!_offlinePlaylistIds.contains(playlist.id)) {
+      _offlinePlaylistIds.add(playlist.id);
+      await _saveOfflinePlaylists();
+      notifyListeners();
+    }
+    return downloadPlaylist(playlist);
+  }
+
+  /// Desativa o modo offline de uma biblioteca e limpa arquivos que não pertencem a outras bibliotecas offline
+  Future<void> disableOfflineForPlaylist(
+    Playlist playlist,
+    List<Playlist> allPlaylists,
+  ) async {
+    _offlinePlaylistIds.remove(playlist.id);
+    await _saveOfflinePlaylists();
+
+    final protectedTrackIds = <String>{};
+    for (final pl in allPlaylists) {
+      if (pl.id != playlist.id && _offlinePlaylistIds.contains(pl.id)) {
+        for (final t in pl.tracks) {
+          protectedTrackIds.add(t.id);
+        }
+      }
+    }
+
+    for (final track in playlist.tracks) {
+      if (!protectedTrackIds.contains(track.id)) {
+        await removeDownload(track.id);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Garante que todas as músicas das bibliotecas marcadas como offline estejam baixadas
+  Future<void> syncOfflinePlaylists(List<Playlist> playlists) async {
+    await init();
+    for (final pl in playlists) {
+      if (_offlinePlaylistIds.contains(pl.id) &&
+          pl.tracks.isNotEmpty &&
+          !isPlaylistFullyDownloaded(pl) &&
+          !isDownloadingPlaylist(pl.id)) {
+        await downloadPlaylist(pl);
+      }
+    }
+  }
+
   /// Baixa todas as músicas de uma coletânea (playlist) que ainda não estão baixadas localmente
   Future<int> downloadPlaylist(Playlist playlist) async {
     if (playlist.tracks.isEmpty) return 0;
     if (_downloadingPlaylists.contains(playlist.id)) return 0;
+
+    if (!_offlinePlaylistIds.contains(playlist.id)) {
+      _offlinePlaylistIds.add(playlist.id);
+      await _saveOfflinePlaylists();
+    }
 
     _downloadingPlaylists.add(playlist.id);
     notifyListeners();
@@ -177,6 +239,15 @@ class DownloadService extends ChangeNotifier {
     }
 
     return successCount;
+  }
+
+  Future<void> _saveOfflinePlaylists() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_offlinePlaylistsKey, _offlinePlaylistIds.toList());
+    } catch (e) {
+      debugPrint('Erro ao salvar bibliotecas offline: $e');
+    }
   }
 
   /// Remove o arquivo baixado localmente de uma música

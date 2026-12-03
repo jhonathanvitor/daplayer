@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
+import 'download_service.dart';
 import 'postgres_service.dart';
 
 class PlaylistService extends ChangeNotifier {
@@ -29,6 +30,7 @@ class PlaylistService extends ChangeNotifier {
           _playlists = remotePlaylists;
           await _saveToStorage(syncRemote: false);
           notifyListeners();
+          unawaited(DownloadService.instance.syncOfflinePlaylists(_playlists));
         } else if (_playlists.isNotEmpty) {
           // Se o banco PostgreSQL do usuário ainda está vazio, envia as coletâneas locais
           unawaited(PostgresService.instance.syncUserPlaylists(userId, _playlists));
@@ -59,6 +61,7 @@ class PlaylistService extends ChangeNotifier {
         await _saveToStorage();
       }
       notifyListeners();
+      unawaited(DownloadService.instance.syncOfflinePlaylists(_playlists));
     } catch (e) {
       debugPrint('Erro ao carregar playlists: $e');
     }
@@ -85,8 +88,13 @@ class PlaylistService extends ChangeNotifier {
   }
 
   Future<void> deletePlaylist(String playlistId) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    final removed = idx != -1 ? _playlists[idx] : null;
     _playlists.removeWhere((p) => p.id == playlistId);
     await _saveToStorage();
+    if (removed != null && DownloadService.instance.isPlaylistOfflineEnabled(playlistId)) {
+      unawaited(DownloadService.instance.disableOfflineForPlaylist(removed, _playlists));
+    }
     if (_activeUserId != null && PostgresService.instance.isConfigured) {
       unawaited(PostgresService.instance.deleteUserPlaylist(_activeUserId!, playlistId));
     }
@@ -117,6 +125,11 @@ class PlaylistService extends ChangeNotifier {
         _playlists[index] = playlist.copyWith(tracks: updatedTracks);
         await _saveToStorage();
         notifyListeners();
+
+        // Se esta biblioteca está marcada para ouvir offline, baixa a nova música automaticamente!
+        if (DownloadService.instance.isPlaylistOfflineEnabled(playlistId)) {
+          unawaited(DownloadService.instance.downloadTrack(track));
+        }
       }
     }
   }
