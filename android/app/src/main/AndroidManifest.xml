@@ -15,6 +15,9 @@
         android:label="DaPlayer"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        tools:replace="android:allowBackup"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"

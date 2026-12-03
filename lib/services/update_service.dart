@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class AppUpdateInfo {
@@ -62,11 +63,13 @@ class UpdateService extends ChangeNotifier {
   static const String repoName = 'daplayer';
 
   /// Versão padrão embutida na compilação (pode ser sobrescrita via --dart-define=APP_VERSION=x.y.z)
-  static const String _fallbackVersion = '1.0.0';
+  static const String _fallbackVersion = '1.0.2';
   static const String _compileTimeVersion = String.fromEnvironment(
     'APP_VERSION',
     defaultValue: '',
   );
+  static const String _dismissedTagKey = 'daplayer_dismissed_update_tag';
+  static const String _installedTagKey = 'daplayer_installed_update_tag';
 
   static const MethodChannel _updaterChannel = MethodChannel(
     'com.daplayer.daplayer/updater',
@@ -75,10 +78,44 @@ class UpdateService extends ChangeNotifier {
   String? _cachedCurrentVersion;
   AppUpdateInfo? _availableUpdate;
   bool _isChecking = false;
+  bool _hasAutoPromptedThisSession = false;
 
   AppUpdateInfo? get availableUpdate => _availableUpdate;
   bool get hasUpdate => _availableUpdate != null;
   bool get isChecking => _isChecking;
+
+  /// Salva que o usuário dispensou esta versão (evita ficar pedindo toda hora ao abrir)
+  Future<void> dismissUpdate(String tagName) async {
+    _hasAutoPromptedThisSession = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_dismissedTagKey, tagName);
+    } catch (_) {}
+  }
+
+  /// Salva que o usuário já iniciou a instalação desta tag (evita loop de atualização)
+  Future<void> markUpdateInstallStarted(String tagName) async {
+    _hasAutoPromptedThisSession = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_installedTagKey, tagName);
+    } catch (_) {}
+  }
+
+  /// Verifica se o modal de atualização deve abrir automaticamente (silencioso)
+  Future<bool> shouldAutoPrompt(AppUpdateInfo info) async {
+    if (_hasAutoPromptedThisSession) return false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final dismissedTag = prefs.getString(_dismissedTagKey);
+      final installedTag = prefs.getString(_installedTagKey);
+      if (dismissedTag == info.tagName || installedTag == info.tagName) {
+        return false;
+      }
+    } catch (_) {}
+    _hasAutoPromptedThisSession = true;
+    return true;
+  }
 
   /// Retorna a versão instalada atualmente (lida nativamente no Android ou via APP_VERSION no Desktop)
   Future<String> getCurrentVersion() async {

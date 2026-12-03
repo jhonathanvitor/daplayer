@@ -20,89 +20,438 @@ class BottomPlayerBar extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final isNarrow = MediaQuery.of(context).size.width < 600;
+    final isMobile = MediaQuery.of(context).size.width < 720;
+    final isOffline =
+        playerService.isPlayingOffline || downloadService.isDownloaded(track.id);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      decoration: BoxDecoration(
-        color: palette.sidebarBg,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.5),
-            blurRadius: 15,
-            offset: const Offset(0, -3),
+    if (isMobile) {
+      return _buildSpotifyMobileMiniPlayer(
+        context: context,
+        playerService: playerService,
+        palette: palette,
+        isOffline: isOffline,
+      );
+    }
+
+    return _buildSpotifyDesktopBar(
+      context: context,
+      playerService: playerService,
+      palette: palette,
+      isOffline: isOffline,
+    );
+  }
+
+  /// Mini-player flutuante compacto estilo Spotify Mobile
+  Widget _buildSpotifyMobileMiniPlayer({
+    required BuildContext context,
+    required AudioPlayerService playerService,
+    required AppThemePalette palette,
+    required bool isOffline,
+  }) {
+    final track = playerService.currentTrack!;
+    final totalMs = playerService.duration.inMilliseconds;
+    final posMs = playerService.position.inMilliseconds;
+    final progressVal = totalMs > 0 ? (posMs / totalMs).clamp(0.0, 1.0) : 0.0;
+
+    return GestureDetector(
+      onTap: () => _openExpandedPlayerSheet(context),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+        decoration: BoxDecoration(
+          color: Color.alphaBlend(
+            palette.primary.withValues(alpha: 0.22),
+            const Color(0xFF1F1F26),
           ),
-        ],
-        border: Border(
-          top: BorderSide(color: palette.primaryLight.withValues(alpha: 0.25), width: 1),
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.45),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (playerService.isBuffering) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  minHeight: 2.5,
-                  backgroundColor: Colors.white10,
-                  valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: CachedNetworkImage(
+                        imageUrl: track.thumbnailUrl,
+                        width: 44,
+                        height: 44,
+                        fit: BoxFit.cover,
+                        placeholder: (_, __) => Container(
+                          width: 44,
+                          height: 44,
+                          color: Colors.white10,
+                          child: const Icon(Icons.music_note, color: Colors.white38, size: 20),
+                        ),
+                        errorWidget: (_, __, ___) => Container(
+                          width: 44,
+                          height: 44,
+                          color: Colors.white10,
+                          child: const Icon(Icons.music_note, color: Colors.white38, size: 20),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          if (playerService.isBuffering)
+                            Text(
+                              playerService.bufferPercent > 0
+                                  ? 'Carregando (${playerService.bufferPercent}%)...'
+                                  : 'Carregando áudio...',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.accent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            )
+                          else
+                            Row(
+                              children: [
+                                if (isOffline) ...[
+                                  Icon(Icons.offline_pin, color: palette.accent, size: 12),
+                                  const SizedBox(width: 4),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: playerService.isBuffering
+                          ? SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(
+                              playerService.isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              color: Colors.white,
+                              size: 30,
+                            ),
+                      onPressed: () => playerService.togglePlayPause(),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(
+                        Icons.skip_next_rounded,
+                        color: Colors.white70,
+                        size: 26,
+                      ),
+                      onPressed: () => playerService.next(),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 6),
+              // Barra de progresso fina na base (exatamente como o Spotify)
+              if (playerService.isBuffering)
+                LinearProgressIndicator(
+                  minHeight: 2.5,
+                  backgroundColor: Colors.white12,
+                  valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                )
+              else
+                LinearProgressIndicator(
+                  value: progressVal,
+                  minHeight: 2.5,
+                  backgroundColor: Colors.white12,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
             ],
-            // Barra de Progresso com indicador real de Buffer (pré-carregamento)
-            ProgressBar(
-              progress: playerService.position,
-              total: playerService.duration,
-              buffered: playerService.bufferedPosition > playerService.position
-                  ? playerService.bufferedPosition
-                  : playerService.position,
-              progressBarColor: palette.primaryLight,
-              baseBarColor: Colors.white.withValues(alpha: 0.18),
-              bufferedBarColor: palette.accent.withValues(alpha: 0.45),
-              thumbColor: Colors.white,
-              barHeight: 3.5,
-              thumbRadius: 5.5,
-              timeLabelTextStyle: const TextStyle(
-                color: Colors.white70,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Modal expandido "Tocando Agora" estilo Spotify ao tocar no mini-player mobile
+  void _openExpandedPlayerSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Consumer2<AudioPlayerService, ThemeProvider>(
+          builder: (context, playerService, themeProvider, _) {
+            final palette = themeProvider.current;
+            final track = playerService.currentTrack;
+            if (track == null) return const SizedBox.shrink();
+            final downloadService = Provider.of<DownloadService>(context);
+            final isOffline =
+                playerService.isPlayingOffline || downloadService.isDownloaded(track.id);
+
+            return Container(
+              height: MediaQuery.of(context).size.height * 0.88,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color.alphaBlend(
+                      palette.primary.withValues(alpha: 0.45),
+                      const Color(0xFF16161C),
+                    ),
+                    const Color(0xFF121212),
+                  ],
+                ),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
               ),
-              onSeek: (duration) {
-                playerService.seek(duration);
-              },
-            ),
-            const SizedBox(height: 6),
-            Row(
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                  child: Column(
+                    children: [
+                      // Alça superior
+                      Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 30),
+                            onPressed: () => Navigator.of(ctx).pop(),
+                          ),
+                          Column(
+                            children: [
+                              const Text(
+                                'TOCANDO AGORA',
+                                style: TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                              if (isOffline)
+                                Text(
+                                  'Offline • Sem gastar dados',
+                                  style: TextStyle(
+                                    color: palette.accent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(width: 48),
+                        ],
+                      ),
+                      const Spacer(),
+                      // Capa grande central estilo Spotify
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: AspectRatio(
+                          aspectRatio: 1,
+                          child: CachedNetworkImage(
+                            imageUrl: track.thumbnailUrl,
+                            fit: BoxFit.cover,
+                            placeholder: (_, __) => Container(
+                              color: Colors.white10,
+                              child: const Icon(Icons.music_note, color: Colors.white30, size: 64),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      // Título e Artista
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          track.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          track.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white60, fontSize: 15),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      // Barra de progresso interativa
+                      ProgressBar(
+                        progress: playerService.position,
+                        total: playerService.duration,
+                        buffered: playerService.bufferedPosition > playerService.position
+                            ? playerService.bufferedPosition
+                            : playerService.position,
+                        progressBarColor: Colors.white,
+                        baseBarColor: Colors.white24,
+                        bufferedBarColor: Colors.white38,
+                        thumbColor: Colors.white,
+                        barHeight: 4,
+                        thumbRadius: 6,
+                        timeLabelTextStyle: const TextStyle(
+                          color: Colors.white60,
+                          fontSize: 12,
+                        ),
+                        onSeek: playerService.seek,
+                      ),
+                      const SizedBox(height: 18),
+                      // Controles grandes estilo Spotify
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.skip_previous_rounded, color: Colors.white),
+                            iconSize: 40,
+                            onPressed: () => playerService.previous(),
+                          ),
+                          GestureDetector(
+                            onTap: () => playerService.togglePlayPause(),
+                            child: Container(
+                              width: 66,
+                              height: 66,
+                              decoration: const BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Center(
+                                child: playerService.isBuffering
+                                    ? const SizedBox(
+                                        width: 26,
+                                        height: 26,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                          color: Colors.black,
+                                        ),
+                                      )
+                                    : Icon(
+                                        playerService.isPlaying
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        color: Colors.black,
+                                        size: 38,
+                                      ),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
+                            iconSize: 40,
+                            onPressed: () => playerService.next(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// Barra inferior clean estilo Spotify Desktop
+  Widget _buildSpotifyDesktopBar({
+    required BuildContext context,
+    required AudioPlayerService playerService,
+    required AppThemePalette palette,
+    required bool isOffline,
+  }) {
+    final track = playerService.currentTrack!;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF18181D),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.06), width: 1),
+        ),
+      ),
+      child: Row(
+        children: [
+          // Esquerda: Capa + Título + Artista
+          SizedBox(
+            width: 280,
+            child: Row(
               children: [
-                // Capa da Música
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(6),
                   child: CachedNetworkImage(
                     imageUrl: track.thumbnailUrl,
-                    width: 48,
-                    height: 48,
+                    width: 52,
+                    height: 52,
                     fit: BoxFit.cover,
-                    placeholder: (context, url) => Container(
-                      width: 48,
-                      height: 48,
+                    placeholder: (_, __) => Container(
+                      width: 52,
+                      height: 52,
                       color: Colors.white10,
                       child: const Icon(Icons.music_note, color: Colors.white30),
                     ),
-                    errorWidget: (context, url, error) => Container(
-                      width: 48,
-                      height: 48,
+                    errorWidget: (_, __, ___) => Container(
+                      width: 52,
+                      height: 52,
                       color: Colors.white10,
                       child: const Icon(Icons.music_note, color: Colors.white30),
                     ),
                   ),
                 ),
-                const SizedBox(width: 14),
-
-                // Título, Artista e Status do Buffer
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -114,154 +463,170 @@ class BottomPlayerBar extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       if (playerService.isBuffering)
+                        Text(
+                          playerService.bufferPercent > 0
+                              ? 'Carregando (${playerService.bufferPercent}%)...'
+                              : 'Carregando áudio...',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.accent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      else
                         Row(
                           children: [
-                            SizedBox(
-                              width: 10,
-                              height: 10,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.6,
-                                color: palette.accent,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
+                            if (isOffline) ...[
+                              Icon(Icons.offline_pin, color: palette.accent, size: 13),
+                              const SizedBox(width: 4),
+                            ],
                             Expanded(
                               child: Text(
-                                playerService.bufferPercent > 0
-                                    ? 'Pré-carregando buffer (${playerService.bufferPercent}%)...'
-                                    : 'Pré-carregando áudio...',
+                                isOffline ? '${track.artist} • Offline' : track.artist,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: palette.accent,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
+                                  color: isOffline ? palette.accent : Colors.white60,
+                                  fontSize: 12,
                                 ),
                               ),
                             ),
                           ],
-                        )
-                      else
-                        Text(
-                          playerService.isPlayingOffline || downloadService.isDownloaded(track.id)
-                              ? '${track.artist} • Baixada (Offline)'
-                              : playerService.bufferPercent > 0 && playerService.bufferPercent < 100
-                                  ? '${track.artist} • Buffer ${playerService.bufferPercent}%'
-                                  : track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: playerService.isPlayingOffline || downloadService.isDownloaded(track.id)
-                                ? palette.accent
-                                : Colors.white60,
-                            fontSize: 12,
-                          ),
                         ),
                     ],
                   ),
                 ),
+              ],
+            ),
+          ),
 
-                // Controles de Reprodução (Voltar, Play/Pause Central Branco, Próxima)
+          // Centro: Controles + Barra de Progresso estilo Spotify
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Row(
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     IconButton(
-                      icon: const Icon(Icons.skip_previous, color: Colors.white),
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.skip_previous_rounded, color: Colors.white70),
                       iconSize: 28,
                       tooltip: 'Música Anterior',
                       onPressed: () => playerService.previous(),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () => playerService.togglePlayPause(),
                       child: Container(
-                        width: 44,
-                        height: 44,
+                        width: 38,
+                        height: 38,
                         decoration: const BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black26,
-                              blurRadius: 6,
-                              offset: Offset(0, 2),
-                            ),
-                          ],
                         ),
                         child: Center(
                           child: playerService.isBuffering
                               ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
+                                  width: 18,
+                                  height: 18,
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
-                                    color: Colors.black87,
+                                    strokeWidth: 2,
+                                    color: Colors.black,
                                   ),
                                 )
                               : Icon(
-                                  playerService.isPlaying ? Icons.pause : Icons.play_arrow,
+                                  playerService.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
                                   color: Colors.black,
-                                  size: 26,
+                                  size: 24,
                                 ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     IconButton(
-                      icon: const Icon(Icons.skip_next, color: Colors.white),
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.skip_next_rounded, color: Colors.white70),
                       iconSize: 28,
                       tooltip: 'Próxima Música',
                       onPressed: () => playerService.next(),
                     ),
                   ],
                 ),
-
-                if (!isNarrow) ...[
-                  const SizedBox(width: 16),
-                  // Controle de Volume (Oculto em telas de celular)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        playerService.volume == 0
-                            ? Icons.volume_off
-                            : playerService.volume < 0.5
-                                ? Icons.volume_down
-                                : Icons.volume_up,
-                        color: Colors.white54,
-                        size: 20,
-                      ),
-                      SizedBox(
-                        width: 90,
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                            trackHeight: 3,
-                            activeTrackColor: Colors.white,
-                            inactiveTrackColor: Colors.white12,
-                            thumbColor: Colors.white,
-                          ),
-                          child: Slider(
-                            value: playerService.volume,
-                            min: 0.0,
-                            max: 1.0,
-                            onChanged: (val) => playerService.setVolume(val),
-                          ),
-                        ),
-                      ),
-                    ],
+                const SizedBox(height: 2),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: ProgressBar(
+                    progress: playerService.position,
+                    total: playerService.duration,
+                    buffered: playerService.bufferedPosition > playerService.position
+                        ? playerService.bufferedPosition
+                        : playerService.position,
+                    progressBarColor: Colors.white,
+                    baseBarColor: Colors.white.withValues(alpha: 0.16),
+                    bufferedBarColor: palette.accent.withValues(alpha: 0.45),
+                    thumbColor: Colors.white,
+                    barHeight: 3.2,
+                    thumbRadius: 5,
+                    timeLabelLocation: TimeLabelLocation.sides,
+                    timeLabelTextStyle: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 11,
+                    ),
+                    onSeek: (duration) => playerService.seek(duration),
                   ),
-                ],
+                ),
               ],
             ),
-          ],
-        ),
+          ),
+
+          // Direita: Controle de Volume
+          SizedBox(
+            width: 160,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Icon(
+                  playerService.volume == 0
+                      ? Icons.volume_off_rounded
+                      : playerService.volume < 0.5
+                          ? Icons.volume_down_rounded
+                          : Icons.volume_up_rounded,
+                  color: Colors.white60,
+                  size: 20,
+                ),
+                SizedBox(
+                  width: 100,
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                      trackHeight: 3,
+                      activeTrackColor: Colors.white,
+                      inactiveTrackColor: Colors.white12,
+                      thumbColor: Colors.white,
+                    ),
+                    child: Slider(
+                      value: playerService.volume,
+                      min: 0.0,
+                      max: 1.0,
+                      onChanged: (val) => playerService.setVolume(val),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

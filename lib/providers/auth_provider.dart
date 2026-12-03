@@ -8,11 +8,13 @@ class AuthProvider extends ChangeNotifier {
   final GoogleAuthService _googleAuthService = GoogleAuthService();
 
   UserModel? _currentUser;
+  bool _isInitializing = true;
   bool _isLoading = false;
   String? _errorMessage;
 
   UserModel? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;
+  bool get isInitializing => _isInitializing;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
 
@@ -21,12 +23,14 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> checkCurrentUser() async {
+    _isInitializing = true;
     _setLoading(true);
     try {
       _currentUser = await _repository.getCurrentUser();
     } catch (e) {
       debugPrint('Erro ao verificar usuário logado: $e');
     } finally {
+      _isInitializing = false;
       _setLoading(false);
     }
   }

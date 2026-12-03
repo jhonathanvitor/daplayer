@@ -91,6 +91,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
       file,
       widget.updateInfo,
     );
+    if (result.status == UpdateInstallStatus.started) {
+      await UpdateService.instance.markUpdateInstallStarted(widget.updateInfo.tagName);
+    }
     if (!mounted) return;
 
     setState(() {
@@ -246,7 +249,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
       actions: [
         if (!_isDownloading)
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () async {
+              await UpdateService.instance.dismissUpdate(info.tagName);
+              if (context.mounted) Navigator.of(context).pop();
+            },
             child: const Text('Depois', style: TextStyle(color: Colors.white54)),
           ),
         if (_isError)

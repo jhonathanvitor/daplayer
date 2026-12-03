@@ -15,6 +15,7 @@ import 'repositories/auth_repository.dart';
 import 'providers/auth_provider.dart';
 import 'providers/theme_provider.dart';
 import 'services/database_service.dart';
+import 'screens/auth_screen.dart';
 import 'screens/main_screen.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 
@@ -167,11 +168,52 @@ class _DaPlayerAppState extends State<DaPlayerApp> with WindowListener {
   @override
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final authProvider = Provider.of<AuthProvider>(context);
+    final palette = themeProvider.current;
+
+    Widget homeScreen;
+    if (authProvider.isInitializing) {
+      homeScreen = Scaffold(
+        backgroundColor: const Color(0xFF121212),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 68,
+                height: 68,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    colors: [palette.primaryLight, palette.primary],
+                  ),
+                ),
+                child: const Icon(Icons.graphic_eq_rounded, color: Colors.white, size: 36),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: palette.primaryLight,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (!authProvider.isAuthenticated) {
+      homeScreen = const AuthScreen();
+    } else {
+      homeScreen = const MainScreen();
+    }
+
     return MaterialApp(
       title: 'DaPlayer',
       debugShowCheckedModeBanner: false,
       theme: themeProvider.current.toThemeData(),
-      home: const MainScreen(),
+      home: homeScreen,
     );
   }
 }
