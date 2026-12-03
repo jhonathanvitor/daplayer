@@ -32,6 +32,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   static const _recentSearchesKey = 'daplayer_recent_searches';
   static const _deepLinkChannel = MethodChannel('com.daplayer.daplayer/deeplink');
   static const _connectivityChannel = MethodChannel('com.daplayer.daplayer/connectivity');
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _searchController = TextEditingController();
   final YouTubeService _ytService = YouTubeService();
 
@@ -596,6 +597,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+          _scaffoldKey.currentState?.closeDrawer();
+          return;
+        }
         if (_selectedTabIndex != 0) {
           setState(() => _selectedTabIndex = 0);
           return;
@@ -608,6 +613,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
+        key: _scaffoldKey,
         backgroundColor: palette.scaffoldBg,
         drawer: isMobile
             ? Drawer(
@@ -757,7 +763,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             contentPadding: const EdgeInsets.symmetric(horizontal: 20),
             onTap: () {
               if (isDrawer) {
-                Navigator.of(context).maybePop();
+                _scaffoldKey.currentState?.closeDrawer();
               }
               _showThemePickerDialog(context);
             },
@@ -814,7 +820,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ? null
                     : () {
                         if (isDrawer) {
-                          Navigator.of(context).maybePop();
+                          _scaffoldKey.currentState?.closeDrawer();
                         }
                         _checkForAppUpdate(silent: false);
                       },
@@ -829,29 +835,32 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
           const SizedBox(height: 8),
 
-          // Indicador de Status de Segundo Plano
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: palette.cardBg,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white10),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.system_update_alt, color: palette.primaryLight, size: 16),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Minimiza para a bandeja do sistema',
-                    style: TextStyle(color: Colors.white54, fontSize: 10),
+          // Indicador de Status de Segundo Plano (exibido apenas em Desktop: Linux/Windows/macOS)
+          if (!isDrawer && (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) ...[
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: palette.cardBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white10),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.system_update_alt, color: palette.primaryLight, size: 16),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Minimiza para a bandeja do sistema',
+                      style: TextStyle(color: Colors.white54, fontSize: 10),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
+            const SizedBox(height: 8),
+          ] else
+            const SizedBox(height: 12),
         ],
       ),
     );
@@ -966,7 +975,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       onTap: () {
         setState(() => _selectedTabIndex = index);
         if (isDrawer) {
-          Navigator.of(context).maybePop();
+          _scaffoldKey.currentState?.closeDrawer();
         }
       },
     );
