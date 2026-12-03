@@ -5,10 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -23,7 +28,10 @@ class MainActivity: AudioServiceActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var deepLinkChannel: MethodChannel? = null
+    private var connectivityChannel: MethodChannel? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var initialSharedText: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -78,6 +86,48 @@ class MainActivity: AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        connectivityChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.daplayer.daplayer/connectivity"
+        )
+        registerNetworkMonitor()
+    }
+
+    private fun registerNetworkMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            networkCallback?.let {
+                try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {}
+            }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        connectivityChannel?.invokeMethod("onNetworkAvailable", null)
+                    }
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities
+                ) {
+                    if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        mainHandler.post {
+                            connectivityChannel?.invokeMethod("onNetworkAvailable", null)
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    mainHandler.post {
+                        connectivityChannel?.invokeMethod("onNetworkLost", null)
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {}
     }
 
     private fun installApkFile(filePath: String): String {
@@ -169,6 +219,15 @@ class MainActivity: AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            networkCallback?.let { cb ->
+                try {
+                    val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    cm.unregisterNetworkCallback(cb)
+                } catch (_: Exception) {}
+            }
+            networkCallback = null
+        }
         wakeLock?.let {
             if (it.isHeld) it.release()
         }

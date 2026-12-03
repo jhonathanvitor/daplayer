@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +31,7 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   static const _recentSearchesKey = 'daplayer_recent_searches';
   static const _deepLinkChannel = MethodChannel('com.daplayer.daplayer/deeplink');
+  static const _connectivityChannel = MethodChannel('com.daplayer.daplayer/connectivity');
   final TextEditingController _searchController = TextEditingController();
   final YouTubeService _ytService = YouTubeService();
 
@@ -39,18 +41,100 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   List<String> _recentSearches = [];
   bool _isSearching = false;
   bool _isLoadingTrending = true;
+  bool _isOffline = false;
   bool _isUpdateDialogOpen = false;
+  bool _isProbingInternet = false;
+  String? _pendingSearchQuery;
   String? _lastHandledShareCode;
   String _appVersion = '1.0.2';
+  Timer? _reconnectTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _initConnectivityMonitor();
     _loadRecentSearches();
     _loadTrending();
     _initDeepLinks();
     _initAutoUpdateCheck();
+  }
+
+  void _initConnectivityMonitor() {
+    _connectivityChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onNetworkAvailable') {
+        await _onInternetRestored();
+      } else if (call.method == 'onNetworkLost') {
+        if (mounted) {
+          setState(() => _isOffline = true);
+        }
+        _startReconnectWatcher();
+      }
+    });
+  }
+
+  Future<bool> _hasRealInternet() async {
+    try {
+      final result = await InternetAddress.lookup('www.youtube.com')
+          .timeout(const Duration(seconds: 3));
+      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _startReconnectWatcher() {
+    if (_reconnectTimer != null && _reconnectTimer!.isActive) return;
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 4), (_) async {
+      if (!mounted) {
+        _reconnectTimer?.cancel();
+        return;
+      }
+      if (!_isOffline && _trendingTracks.isNotEmpty && _pendingSearchQuery == null) {
+        _reconnectTimer?.cancel();
+        return;
+      }
+      if (_isProbingInternet) return;
+      _isProbingInternet = true;
+      try {
+        final online = await _hasRealInternet();
+        if (online && mounted) {
+          await _onInternetRestored();
+        }
+      } finally {
+        _isProbingInternet = false;
+      }
+    });
+  }
+
+  Future<void> _onInternetRestored() async {
+    if (!mounted) return;
+    final online = await _hasRealInternet();
+    if (!online || !mounted) return;
+
+    _reconnectTimer?.cancel();
+    if (_isOffline) {
+      setState(() => _isOffline = false);
+    }
+
+    // Recarrega automaticamente as músicas da tela inicial se ainda não carregaram
+    if (_trendingTracks.isEmpty && !_isLoadingTrending) {
+      unawaited(_loadTrending());
+    }
+
+    // Se o usuário tentou buscar algo enquanto estava sem internet, executa a busca automaticamente
+    final pendingQuery = _pendingSearchQuery;
+    if (pendingQuery != null && pendingQuery.isNotEmpty && !_isSearching) {
+      _pendingSearchQuery = null;
+      unawaited(_performSearch(pendingQuery));
+    }
+
+    // Aproveita para sincronizar as coletâneas do usuário com a nuvem se estiver logado
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final playlistService = Provider.of<PlaylistService>(context, listen: false);
+    if (auth.currentUser != null) {
+      unawaited(playlistService.setActiveUser(auth.currentUser!.id));
+    }
   }
 
   Future<void> _initAutoUpdateCheck() async {
@@ -189,6 +273,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkClipboardForSharedPlaylist();
+      if (_isOffline || _trendingTracks.isEmpty || _pendingSearchQuery != null) {
+        unawaited(_onInternetRestored());
+      }
     }
   }
 
@@ -360,12 +447,29 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadTrending() async {
-    setState(() => _isLoadingTrending = true);
-    final results = await _ytService.getTrendingMusic();
     if (mounted) {
+      setState(() => _isLoadingTrending = true);
+    }
+    final results = await _ytService.getTrendingMusic();
+    if (!mounted) return;
+
+    if (results.isEmpty) {
+      final online = await _hasRealInternet();
+      if (!mounted) return;
+      setState(() {
+        _trendingTracks = [];
+        _isLoadingTrending = false;
+        _isOffline = !online;
+      });
+      if (!online) {
+        _startReconnectWatcher();
+      }
+    } else {
+      _reconnectTimer?.cancel();
       setState(() {
         _trendingTracks = results;
         _isLoadingTrending = false;
+        _isOffline = false;
       });
     }
   }
@@ -415,10 +519,28 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     });
 
     final results = await _ytService.search(trimmed);
-    if (mounted) {
+    if (!mounted) return;
+
+    if (results.isEmpty) {
+      final online = await _hasRealInternet();
+      if (!mounted) return;
+      setState(() {
+        _searchResults = [];
+        _isSearching = false;
+        _isOffline = !online;
+        if (!online) {
+          _pendingSearchQuery = trimmed;
+        }
+      });
+      if (!online) {
+        _startReconnectWatcher();
+      }
+    } else {
+      _pendingSearchQuery = null;
       setState(() {
         _searchResults = results;
         _isSearching = false;
+        _isOffline = false;
       });
     }
   }
@@ -435,6 +557,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _reconnectTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     _ytService.dispose();
@@ -1318,112 +1441,199 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     bool isMobile = false,
   }) {
     final playlists = Provider.of<PlaylistService>(context).playlists;
+    final offlineTracks = Provider.of<DownloadService>(context).downloadedTracks;
     final quickPlaylists = playlists.take(6).toList();
 
-    if (_isLoadingTrending) {
+    if (_isLoadingTrending && _trendingTracks.isEmpty) {
       return Center(
         child: CircularProgressIndicator(color: palette.primaryLight),
       );
     }
 
-    return ListView(
-      padding: EdgeInsets.fromLTRB(isMobile ? 16 : 24, isMobile ? 8 : 20, isMobile ? 16 : 24, 24),
-      children: [
-        // Atalhos rápidos de Coletâneas em grade 2 colunas (estilo Home do Spotify!)
-        if (quickPlaylists.isNotEmpty) ...[
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: isMobile ? 2 : 3,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-              childAspectRatio: isMobile ? 3.1 : 3.6,
-            ),
-            itemCount: quickPlaylists.length,
-            itemBuilder: (ctx, idx) {
-              final pl = quickPlaylists[idx];
-              final thumb = pl.tracks.isNotEmpty ? pl.tracks.first.thumbnailUrl : null;
-              return InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () {
-                  if (pl.tracks.isNotEmpty) {
-                    playerService.playPlaylist(pl);
-                  } else {
-                    setState(() => _selectedTabIndex = 2);
-                  }
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: palette.cardBg.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Row(
-                    children: [
-                      AspectRatio(
-                        aspectRatio: 1,
-                        child: thumb != null
-                            ? CachedNetworkImage(
-                                imageUrl: thumb,
-                                fit: BoxFit.cover,
-                                placeholder: (_, __) => Container(
-                                  color: palette.primary.withValues(alpha: 0.3),
-                                  child: const Icon(Icons.queue_music, color: Colors.white54, size: 20),
-                                ),
-                              )
-                            : Container(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [palette.primary, palette.gradientEnd],
+    return RefreshIndicator(
+      color: palette.primaryLight,
+      backgroundColor: palette.cardBg,
+      onRefresh: () async {
+        await _loadTrending();
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(isMobile ? 16 : 24, isMobile ? 8 : 20, isMobile ? 16 : 24, 24),
+        children: [
+          // Atalhos rápidos de Coletâneas em grade 2 colunas (estilo Home do Spotify!)
+          if (quickPlaylists.isNotEmpty) ...[
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: isMobile ? 2 : 3,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: isMobile ? 3.1 : 3.6,
+              ),
+              itemCount: quickPlaylists.length,
+              itemBuilder: (ctx, idx) {
+                final pl = quickPlaylists[idx];
+                final thumb = pl.tracks.isNotEmpty ? pl.tracks.first.thumbnailUrl : null;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    if (pl.tracks.isNotEmpty) {
+                      playerService.playPlaylist(pl);
+                    } else {
+                      setState(() => _selectedTabIndex = 2);
+                    }
+                  },
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: palette.cardBg.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Row(
+                      children: [
+                        AspectRatio(
+                          aspectRatio: 1,
+                          child: thumb != null
+                              ? CachedNetworkImage(
+                                  imageUrl: thumb,
+                                  fit: BoxFit.cover,
+                                  placeholder: (_, __) => Container(
+                                    color: palette.primary.withValues(alpha: 0.3),
+                                    child: const Icon(Icons.queue_music, color: Colors.white54, size: 20),
                                   ),
+                                )
+                              : Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [palette.primary, palette.gradientEnd],
+                                    ),
+                                  ),
+                                  child: const Icon(Icons.queue_music, color: Colors.white, size: 22),
                                 ),
-                                child: const Icon(Icons.queue_music, color: Colors.white, size: 22),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Text(
+                              pl.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.2,
                               ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 22),
+          ],
+
+          // Banner automático quando está offline / sem sugestões carregadas
+          if (_trendingTracks.isEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: palette.cardBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        _isOffline ? Icons.wifi_off_rounded : Icons.cloud_sync_rounded,
+                        color: palette.accent,
+                        size: 22,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: Text(
-                            pl.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              height: 1.2,
-                            ),
+                        child: Text(
+                          _isOffline
+                              ? 'Você está sem internet'
+                              : 'Nenhuma sugestão carregada ainda',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Assim que a internet voltar, o DaPlayer busca as músicas automaticamente sem precisar fechar o app.',
+                    style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.35),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: palette.primaryLight,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    ),
+                    onPressed: _isLoadingTrending ? null : _loadTrending,
+                    icon: const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
+                    label: const Text(
+                      'Tentar agora',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (offlineTracks.isNotEmpty) ...[
+              const SizedBox(height: 22),
+              Text(
+                'Suas músicas baixadas (Offline)',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isMobile ? 19 : 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Disponíveis para ouvir agora mesmo sem internet',
+                style: TextStyle(color: Colors.white54, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              ...offlineTracks.map((t) => _buildTrackTile(t, playerService, offlineTracks, palette)),
+            ],
+          ] else ...[
+            Text(
+              'Em alta para você',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: isMobile ? 20 : 24,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Toque para ouvir e continuar com músicas relacionadas',
+              style: TextStyle(color: Colors.white54, fontSize: 12.5),
+            ),
+            const SizedBox(height: 14),
+            ..._trendingTracks.map((t) => _buildTrackTile(t, playerService, _trendingTracks, palette)),
+          ],
         ],
-
-        Text(
-          'Em alta para você',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: isMobile ? 20 : 24,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.4,
-          ),
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          'Toque para ouvir e continuar com músicas relacionadas',
-          style: TextStyle(color: Colors.white54, fontSize: 12.5),
-        ),
-        const SizedBox(height: 14),
-        ..._trendingTracks.map((t) => _buildTrackTile(t, playerService, _trendingTracks, palette)),
-      ],
+      ),
     );
   }
 
@@ -1440,6 +1650,41 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
 
     if (_searchResults.isEmpty) {
+      if (_pendingSearchQuery != null && _isOffline) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.wifi_off_rounded, color: palette.accent, size: 42),
+                const SizedBox(height: 12),
+                const Text(
+                  'Sem conexão com a internet',
+                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Assim que a internet voltar, buscaremos "$_pendingSearchQuery" automaticamente.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.primaryLight,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                  ),
+                  onPressed: () => _performSearch(_pendingSearchQuery!),
+                  icon: const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
+                  label: const Text('Tentar novamente', style: TextStyle(color: Colors.white)),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
       if (_recentSearches.isEmpty) {
         return const Center(
           child: Padding(
