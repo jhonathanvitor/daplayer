@@ -34,11 +34,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   static const _connectivityChannel = MethodChannel('com.daplayer.daplayer/connectivity');
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   final YouTubeService _ytService = YouTubeService();
 
   int _selectedTabIndex = 0;
   MusicGenre _selectedGenre = YouTubeService.genres.first;
   List<Track> _searchResults = [];
+  List<String> _searchSuggestions = [];
   List<Track> _trendingTracks = [];
   List<Track> _mostPlayedTracks = [];
   List<FeaturedArtist> _featuredArtists = [];
@@ -46,6 +48,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final Map<String, List<Track>> _genreTopCache = {};
   List<String> _recentSearches = [];
   bool _isSearching = false;
+  bool _isLoadingSuggestions = false;
+  bool _showSuggestions = false;
   bool _isLoadingTrending = true;
   bool _isOffline = false;
   bool _isUpdateDialogOpen = false;
@@ -54,6 +58,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String? _lastHandledShareCode;
   String _appVersion = '1.0.4';
   Timer? _reconnectTimer;
+  Timer? _suggestionDebounce;
+  int _suggestionRequestId = 0;
 
   @override
   void initState() {
@@ -529,9 +535,126 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  List<String> _getLocalSuggestions(String query) {
+    final lowerQuery = query.toLowerCase();
+    final seen = <String>{};
+    final matches = <String>[];
+
+    for (final term in _recentSearches) {
+      if (term.toLowerCase().contains(lowerQuery) &&
+          seen.add(term.toLowerCase())) {
+        matches.add(term);
+        if (matches.length >= 4) break;
+      }
+    }
+
+    for (final genre in YouTubeService.genres) {
+      for (final artist in genre.suggestedArtists) {
+        if (artist.toLowerCase().contains(lowerQuery) &&
+            seen.add(artist.toLowerCase())) {
+          matches.add(artist);
+          if (matches.length >= 6) return matches;
+        }
+      }
+    }
+
+    return matches;
+  }
+
+  void _onSearchTextChanged(String value) {
+    _suggestionDebounce?.cancel();
+    final trimmed = value.trim();
+
+    if (trimmed.isEmpty ||
+        YouTubeService.isYouTubeUrl(trimmed) ||
+        PlaylistService.isShareCode(trimmed)) {
+      _suggestionRequestId++;
+      setState(() {
+        _searchSuggestions = [];
+        _isLoadingSuggestions = false;
+        _showSuggestions = false;
+      });
+      return;
+    }
+
+    final localMatches = _getLocalSuggestions(trimmed);
+    setState(() {
+      _selectedTabIndex = 1;
+      _showSuggestions = true;
+      _isLoadingSuggestions = true;
+      _searchSuggestions = localMatches;
+    });
+
+    final requestId = ++_suggestionRequestId;
+    _suggestionDebounce = Timer(const Duration(milliseconds: 220), () async {
+      final remoteSuggestions = await _ytService.getSearchSuggestions(trimmed);
+      if (!mounted ||
+          requestId != _suggestionRequestId ||
+          _searchController.text.trim() != trimmed) {
+        return;
+      }
+
+      final seen = <String>{};
+      final merged = <String>[];
+
+      // Prioriza histórico recente compatível com o texto digitado
+      final lowerQuery = trimmed.toLowerCase();
+      for (final term in _recentSearches) {
+        if (term.toLowerCase().contains(lowerQuery) &&
+            seen.add(term.toLowerCase())) {
+          merged.add(term);
+          if (merged.length >= 3) break;
+        }
+      }
+
+      // Completa com sugestões em tempo real do YouTube
+      for (final suggestion in remoteSuggestions) {
+        if (seen.add(suggestion.toLowerCase())) {
+          merged.add(suggestion);
+          if (merged.length >= 10) break;
+        }
+      }
+
+      // Fallback offline: mantém correspondências locais (histórico + artistas sugeridos)
+      if (merged.isEmpty && localMatches.isNotEmpty) {
+        merged.addAll(localMatches);
+      }
+
+      setState(() {
+        _searchSuggestions = merged;
+        _isLoadingSuggestions = false;
+      });
+    });
+  }
+
+  void _clearSearchField({bool keepSearchTab = false}) {
+    _suggestionDebounce?.cancel();
+    _suggestionRequestId++;
+    _searchController.clear();
+    setState(() {
+      _searchResults = [];
+      _searchSuggestions = [];
+      _isLoadingSuggestions = false;
+      _showSuggestions = false;
+      if (keepSearchTab) {
+        _selectedTabIndex = 1;
+      }
+    });
+  }
+
   Future<void> _performSearch(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
+
+    _suggestionDebounce?.cancel();
+    _suggestionRequestId++;
+    _searchFocusNode.unfocus();
+    if (_showSuggestions || _isLoadingSuggestions) {
+      setState(() {
+        _showSuggestions = false;
+        _isLoadingSuggestions = false;
+      });
+    }
 
     // Detecta código de coletânea compartilhada do DaPlayer
     if (PlaylistService.isShareCode(trimmed)) {
@@ -613,7 +736,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     _reconnectTimer?.cancel();
+    _suggestionDebounce?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _searchFocusNode.dispose();
     _searchController.dispose();
     _ytService.dispose();
     super.dispose();
@@ -1120,8 +1245,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ),
                 child: TextField(
                   controller: _searchController,
+                  focusNode: _searchFocusNode,
                   style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
-                  onChanged: (_) => setState(() {}),
+                  onTap: () {
+                    if (_searchController.text.trim().isNotEmpty &&
+                        !_showSuggestions &&
+                        !_isSearching) {
+                      _onSearchTextChanged(_searchController.text);
+                    }
+                  },
+                  onChanged: _onSearchTextChanged,
                   decoration: InputDecoration(
                     hintText: 'O que você quer ouvir?',
                     hintStyle: const TextStyle(color: Colors.black45, fontSize: 14),
@@ -1132,10 +1265,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     suffixIcon: _searchController.text.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.close_rounded, color: Colors.black54, size: 20),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchResults = []);
-                            },
+                            onPressed: _clearSearchField,
                           )
                         : null,
                     border: InputBorder.none,
@@ -1169,13 +1299,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ),
                 child: TextField(
                   controller: _searchController,
+                  focusNode: _searchFocusNode,
                   style: const TextStyle(color: Colors.white, fontSize: 14),
                   onTap: () {
-                    if (_searchController.text.isEmpty && _recentSearches.isNotEmpty) {
+                    if (_searchController.text.trim().isNotEmpty &&
+                        !_showSuggestions &&
+                        !_isSearching) {
+                      _onSearchTextChanged(_searchController.text);
+                    } else if (_searchController.text.isEmpty && _recentSearches.isNotEmpty) {
                       setState(() => _selectedTabIndex = 1);
                     }
                   },
-                  onChanged: (_) => setState(() {}),
+                  onChanged: _onSearchTextChanged,
                   decoration: InputDecoration(
                     hintText: 'O que você quer ouvir? (ou cole um link)',
                     hintStyle: const TextStyle(color: Colors.white38, fontSize: 13.5),
@@ -1186,13 +1321,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     suffixIcon: _searchController.text.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.clear, color: Colors.white54, size: 18),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {
-                                _searchResults = [];
-                                _selectedTabIndex = 1;
-                              });
-                            },
+                            onPressed: () => _clearSearchField(keepSearchTab: true),
                           )
                         : null,
                     border: InputBorder.none,
@@ -2017,6 +2146,173 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   // Visualização de Resultados da Busca
+  Widget _buildHighlightedSuggestionText(
+    String suggestion,
+    String query,
+    AppThemePalette palette,
+  ) {
+    final trimmedQuery = query.trim();
+    if (trimmedQuery.isEmpty) {
+      return Text(
+        suggestion,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontSize: 14),
+      );
+    }
+
+    final lowerSuggestion = suggestion.toLowerCase();
+    final lowerQuery = trimmedQuery.toLowerCase();
+    final matchIndex = lowerSuggestion.indexOf(lowerQuery);
+    if (matchIndex < 0) {
+      return Text(
+        suggestion,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontSize: 14),
+      );
+    }
+
+    final before = suggestion.substring(0, matchIndex);
+    final match = suggestion.substring(matchIndex, matchIndex + trimmedQuery.length);
+    final after = suggestion.substring(matchIndex + trimmedQuery.length);
+
+    return RichText(
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      text: TextSpan(
+        style: const TextStyle(color: Colors.white70, fontSize: 14),
+        children: [
+          if (before.isNotEmpty) TextSpan(text: before),
+          TextSpan(
+            text: match,
+            style: TextStyle(
+              color: palette.primaryLight,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (after.isNotEmpty)
+            TextSpan(
+              text: after,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchSuggestionsView(
+    AppThemePalette palette, {
+    bool isMobile = false,
+  }) {
+    final query = _searchController.text.trim();
+    final recentSet = _recentSearches.map((e) => e.toLowerCase()).toSet();
+
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.all(isMobile ? 14 : 24),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'Sugestões',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: isMobile ? 16 : 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                if (_isLoadingSuggestions) ...[
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: palette.primaryLight,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (_searchResults.isNotEmpty)
+              TextButton(
+                onPressed: () {
+                  _searchFocusNode.unfocus();
+                  setState(() => _showSuggestions = false);
+                },
+                child: const Text(
+                  'Ver resultados',
+                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_searchSuggestions.isEmpty && !_isLoadingSuggestions)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+              color: palette.tileBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+            ),
+            child: ListTile(
+              dense: true,
+              leading: Icon(Icons.search_rounded, color: palette.primaryLight, size: 20),
+              title: Text(
+                'Buscar por "$query"',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              ),
+              onTap: () => _performSearch(query),
+            ),
+          )
+        else
+          ..._searchSuggestions.map((suggestion) {
+            final isRecent = recentSet.contains(suggestion.toLowerCase());
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                color: palette.tileBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  isRecent ? Icons.history : Icons.search_rounded,
+                  color: isRecent ? palette.primaryLight : Colors.white54,
+                  size: 20,
+                ),
+                title: _buildHighlightedSuggestionText(suggestion, query, palette),
+                trailing: IconButton(
+                  icon: const Icon(Icons.north_west_rounded, color: Colors.white38, size: 18),
+                  tooltip: 'Preencher na busca',
+                  onPressed: () {
+                    _searchController.text = suggestion;
+                    _searchController.selection = TextSelection.fromPosition(
+                      TextPosition(offset: suggestion.length),
+                    );
+                    _searchFocusNode.requestFocus();
+                    _onSearchTextChanged(suggestion);
+                  },
+                ),
+                onTap: () => _performSearch(suggestion),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
   Widget _buildSearchResultsView(
     AudioPlayerService playerService,
     AppThemePalette palette, {
@@ -2026,6 +2322,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return Center(
         child: CircularProgressIndicator(color: palette.primaryLight),
       );
+    }
+
+    if (_showSuggestions && _searchController.text.trim().isNotEmpty) {
+      return _buildSearchSuggestionsView(palette, isMobile: isMobile);
     }
 
     if (_searchResults.isEmpty) {
@@ -2126,12 +2426,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                       icon: const Icon(Icons.north_west, color: Colors.white38, size: 18),
                       tooltip: 'Preencher na busca',
                       onPressed: () {
-                        setState(() {
-                          _searchController.text = term;
-                          _searchController.selection = TextSelection.fromPosition(
-                            TextPosition(offset: term.length),
-                          );
-                        });
+                        _searchController.text = term;
+                        _searchController.selection = TextSelection.fromPosition(
+                          TextPosition(offset: term.length),
+                        );
+                        _searchFocusNode.requestFocus();
+                        _onSearchTextChanged(term);
                       },
                     ),
                     IconButton(

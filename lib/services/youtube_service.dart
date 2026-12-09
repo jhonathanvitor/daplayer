@@ -25,6 +25,7 @@ class _StreamCacheEntry {
 
 class YouTubeService {
   final YoutubeExplode _yt = YoutubeExplode();
+  final Map<String, List<String>> _suggestionsCache = {};
   static final Map<String, _StreamCacheEntry> _streamCache = {};
   static HttpServer? _proxyServer;
   static final HttpClient _upstreamHttpClient = HttpClient()
@@ -75,6 +76,74 @@ class YouTubeService {
       }
     } catch (_) {}
     return Duration.zero;
+  }
+
+  /// Retorna sugestões de autocompletar do YouTube em tempo real conforme o usuário digita
+  Future<List<String>> getSearchSuggestions(String query) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty ||
+        isYouTubeUrl(cleanQuery) ||
+        cleanQuery.startsWith('http://') ||
+        cleanQuery.startsWith('https://')) {
+      return [];
+    }
+
+    final cacheKey = cleanQuery.toLowerCase();
+    final cached = _suggestionsCache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final url = Uri.https(
+        'suggestqueries.google.com',
+        '/complete/search',
+        {
+          'client': 'firefox',
+          'ds': 'yt',
+          'hl': 'pt',
+          'gl': 'BR',
+          'ie': 'utf-8',
+          'oe': 'utf-8',
+          'q': cleanQuery,
+        },
+      );
+
+      final response = await http
+          .get(
+            url,
+            headers: {
+              'User-Agent':
+                  'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+            },
+          )
+          .timeout(const Duration(seconds: 3));
+
+      if (response.statusCode == 200) {
+        final decodedBody = utf8.decode(response.bodyBytes, allowMalformed: true);
+        final data = json.decode(decodedBody);
+        if (data is List && data.length >= 2 && data[1] is List) {
+          final seen = <String>{};
+          final suggestions = <String>[];
+          for (final item in data[1] as List) {
+            final text = item.toString().trim();
+            if (text.isEmpty) continue;
+            final lower = text.toLowerCase();
+            if (seen.add(lower)) {
+              suggestions.add(text);
+              if (suggestions.length >= 10) break;
+            }
+          }
+          if (_suggestionsCache.length >= 80) {
+            _suggestionsCache.remove(_suggestionsCache.keys.first);
+          }
+          _suggestionsCache[cacheKey] = suggestions;
+          return suggestions;
+        }
+      }
+    } catch (e) {
+      debugPrint('Aviso ao buscar sugestões de pesquisa: $e');
+    }
+
+    return [];
   }
 
   /// Busca músicas ou coletâneas no YouTube usando Innertube API com fallback
