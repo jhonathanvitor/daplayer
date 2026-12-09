@@ -1,7 +1,7 @@
 name: daplayer
 description: "DaPlayer - Player de Coletâneas e Músicas do YouTube com Suporte a Bandeja"
 publish_to: 'none'
-version: 1.0.3+4
+version: 1.0.4+5
 
 environment:
   sdk: ^3.6.0

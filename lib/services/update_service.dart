@@ -63,7 +63,7 @@ class UpdateService extends ChangeNotifier {
   static const String repoName = 'daplayer';
 
   /// Versão padrão embutida na compilação (pode ser sobrescrita via --dart-define=APP_VERSION=x.y.z)
-  static const String _fallbackVersion = '1.0.3';
+  static const String _fallbackVersion = '1.0.4';
   static const String _compileTimeVersion = String.fromEnvironment(
     'APP_VERSION',
     defaultValue: '',
